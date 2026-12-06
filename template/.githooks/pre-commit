@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 提交前跑泳道隔离检查（git config core.hooksPath .githooks 启用；install.sh 和 lane-new.sh 会自动设置）
+# 只检查本分支已提交 + 本次暂存的改动，避免未跟踪的临时文件（如 .DS_Store）误拦正常提交。
+root=$(git rev-parse --show-toplevel)
+check="$root/scripts/lane/lane-check.sh"
+[ -x "$check" ] || exit 0
+out=$("$check" --staged 2>&1); rc=$?
+if [ $rc -ne 0 ]; then
+  echo "$out"
+  echo
+  echo "提交被泳道检查拦下：把越界的改动挪走，或请总控改卡片【可改】后再提交。"
+  exit 1
+fi
+echo "$out" | tail -1

@@ -1,0 +1,25 @@
+# 泳道可改范围（复制到仓库根目录，命名为 .lanes 并提交）
+# 格式：泳道名  路径模式…（空格分隔；* 可跨目录，server/* 即 server 下全部）
+# "-" 表示只读泳道：任何改动都算越界（含公共文件）
+# 以 ! 开头的是全局规则：
+#   !公共 所有可写泳道都能改（交接类文件）
+#   !禁止 任何泳道都不能碰（优先级最高）
+#   !只增 只能新增文件，不能改、删已有文件（如已合入的迁移脚本）
+#   !总控专属 只有总控泳道能改（单写者）
+# 卡片【可改】比泳道更窄时，把卡片路径作为参数传给 lane-check.sh：文件须同时落在泳道与卡片范围内
+
+总控   docs/任务卡/* docs/看板.md
+文档   docs/*
+契约   api/* web/src/api/*/types.gen.ts docs/设计/* docs/决策/*
+UI     docs/设计/*
+后端   server/* api/* docs/决策/*
+前端   web/*
+测试   web/e2e/* web/playwright.config.ts web/package.json web/package-lock.json scripts/* server/baseline/*
+运维   deploy/* scripts/* docs/*
+审查   -
+验收   -
+
+!公共  docs/交接记录/* docs/接口补漏单.md
+!禁止  prototype prototype/* server/invariants/* .env .env.* *.pem *.key
+!只增  server/ruoyi-admin/src/main/resources/db/migration/*
+!总控专属  docs/任务卡/* docs/看板.md

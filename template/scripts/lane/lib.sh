@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# 多泳道脚本公共函数，由其他 lane-*.sh 引入（source），不单独运行。
+# 兼容 macOS 自带 bash 3.2：不用关联数组、mapfile、${var,,}。
+set -u
+
+die()  { echo "❌ $*" >&2; exit 2; }
+info() { echo "ℹ️  $*"; }
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "不在 git 仓库里"
+MAIN_WT=$(git worktree list --porcelain | awk '/^worktree /{print substr($0,10); exit}')
+REPO_NAME=$(basename "$MAIN_WT")
+RULES="${LANE_FILE:-$ROOT/.lanes}"
+[ -f "$RULES" ] || RULES="$MAIN_WT/.lanes"
+[ -f "$RULES" ] || die "找不到规则文件 .lanes（从标准包的 template/.lanes 复制）"
+
+# ---------- 读规则 ----------
+# rule <键>：取一行规则 / 配置的值（第一列为键；行尾 " # ..." 注释去掉）
+rule() {
+  awk -v k="$1" '{ sub(/[ \t]+#.*$/, "") } $1 == k { $1 = ""; sub(/^[ \t]+/, ""); print; exit }' "$RULES"
+}
+# cfg <键> [默认值]：取 @ 配置
+cfg() { local v; v=$(rule "@$1"); if [ -n "$v" ]; then echo "$v"; else echo "${2:-}"; fi; }
+# kv "<k1=v1 k2=v2>" <k>
+kv() { echo "$1" | tr ' ' '\n' | awk -F= -v k="$2" '$1 == k { print $2; exit }'; }
+lanes_all() { awk '{ sub(/[ \t]+#.*$/, "") } !/^[ \t]*#/ && !/^[!@]/ && NF { print $1 }' "$RULES"; }
+lane_exists() { lanes_all | grep -qx "$1"; }
+is_readonly_lane() { [ "$(rule "$1")" = "-" ]; }
+
+MAIN_BRANCH=$(cfg 主分支 main)
+REMOTE=$(cfg 远端 origin)
+CARD_RE=$(cfg 卡号格式 '[A-Z]+-[0-9]+[a-z]?')
+CARD_DIR=$(cfg 任务卡目录 docs/任务卡)
+BOARD_FILE=$(cfg 看板文件 docs/看板.md)
+HANDOFF_DIR=$(cfg 交接目录 docs/交接记录)
+REQ_DIR=$(cfg 需求目录 docs/需求)
+FLOW_DIR=$(cfg 流程目录 docs/流程)
+OWNER_COMMIT=$(cfg 总控提交策略 auto)
+if [ -n "${LANE_BASE:-}" ]; then BASE_REF="$LANE_BASE"
+elif git rev-parse -q --verify "$REMOTE/$MAIN_BRANCH" >/dev/null; then BASE_REF="$REMOTE/$MAIN_BRANCH"
+else BASE_REF="$MAIN_BRANCH"; fi
+
+STATUSES="未就绪 就绪 开发中 待审查 修复中 待验收 待合并 已合并 已交接 阻塞 取消"
+ACTIVE_STATUSES="开发中 待审查 修复中 待验收 待合并"
+DONE_STATUSES="已合并 已交接 取消"
+in_list() { case " $2 " in *" $1 "*) return 0;; esac; return 1; }
+
+# match <文件> <模式列表>：文件命中任一模式即返回 0（关闭路径展开，模式按字面传给 case）
+match() {
+  local f="$1" p r=1
+  set -f
+  for p in $2; do case "$f" in $p) r=0; break;; esac; done
+  set +f
+  return $r
+}
+
+# ---------- 任务卡 ----------
+# 卡片以主目录（总控的工作副本）为准：总控刚改的状态，各 worktree 立即可见；不在本机时退回基线分支。
+card_file() { echo "$MAIN_WT/$CARD_DIR/$1.md"; }
+card_text() {
+  local f; f=$(card_file "$1")
+  if [ -f "$f" ]; then cat "$f"; else git show "$BASE_REF:$CARD_DIR/$1.md" 2>/dev/null; fi
+}
+card_exists() { [ -n "$(card_text "$1")" ]; }
+# card_field <卡号> <字段>：读 front matter（--- 之间的 "字段: 值"）
+card_field() {
+  card_text "$1" | awk -v k="$2" '
+    NR == 1 && /^---[ \t]*$/ { fm = 1; next }
+    fm && /^---[ \t]*$/ { exit }
+    fm { i = index($0, ":"); if (i && substr($0, 1, i - 1) == k) { v = substr($0, i + 1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); print v; exit } }'
+}
+card_body() { card_text "$1" | awk 'NR == 1 && /^---/ { fm = 1; next } fm && /^---/ { fm = 0; next } !fm'; }
+cards_all() {
+  { ls "$MAIN_WT/$CARD_DIR" 2>/dev/null || git ls-tree --name-only "$BASE_REF" "$CARD_DIR/" 2>/dev/null | xargs -n1 basename; } |
+    grep -E "^($CARD_RE)\.md$" | sed 's/\.md$//' | sort
+}
+# 依赖字段允许逗号、顿号或空格分隔
+card_list_field() { card_field "$1" "$2" | tr ',，、' '   '; }
+card_id_from_branch() { echo "$1" | sed -nE "s#^[a-z]+/($CARD_RE)-[a-z0-9-]+\$#\\1#p" | head -1; }
+
+# ---------- 由卡号推出的资源 ----------
+card_seq() { local s; s=$(echo "${1#*-}" | grep -oE '^[0-9]+'); echo $((10#${s:-0})); }
+# 拆卡小写后缀（BE-03a → 1，BE-03b → 2，无后缀 → 0），避免拆卡端口冲突
+card_suffix_idx() {
+  local sfx
+  sfx=$(echo "${1#*-}" | sed -nE 's/^[0-9]+([a-z])$/\1/p')
+  if [ -n "$sfx" ]; then echo $(( $(printf '%d' "'$sfx") - 96 )); else echo 0; fi
+}
+card_line_idx() { local i; i=$(kv "$(cfg 开发线)" "${1%%-*}"); echo "${i:-0}"; }
+# card_ports <卡号>：输出 "前端=6303 后端=8303"；拆卡后缀 a..e 加 10000..50000 偏移（BE-03a → 16303/18303）
+card_ports() {
+  local id="$1" idx seq sfx out="" pair port
+  idx=$(card_line_idx "$id"); seq=$(card_seq "$id"); sfx=$(card_suffix_idx "$id")
+  [ "$seq" -ge 100 ] && echo "⚠️  卡序号 ≥100，端口可能和下一条开发线重叠" >&2
+  for pair in $(cfg 端口基数 '前端=6000 后端=8000'); do
+    port=$(( ${pair#*=} + idx * 100 + seq + sfx * 10000 ))
+    [ "$port" -gt 65535 ] && echo "⚠️  端口 $port 超过 65535，请调整 @端口基数 或减少拆卡层级" >&2
+    out="$out ${pair%%=*}=$port"
+  done
+  echo "${out# }"
+}
+card_db() { echo "$(cfg 测试库前缀 app_test_)$(echo "$1" | tr 'A-Z-' 'a-z_')"; }
+card_wt_path() {
+  local t d b
+  t=$(cfg worktree '../{仓库}-{卡号}')
+  t=$(echo "$t" | sed -e "s#{仓库}#$REPO_NAME#g" -e "s#{卡号}#$1#g")
+  case "$t" in
+    /*) echo "$t";;
+    *)
+      d=$(dirname "$t"); b=$(basename "$t")
+      if [ -d "$MAIN_WT/$d" ]; then echo "$(cd "$MAIN_WT/$d" && pwd)/$b"
+      else echo "$MAIN_WT/$t"; fi
+      ;;
+  esac
+}
+lane_branch_type() { local t; t=$(kv "$(cfg 分支类型)" "$1"); echo "${t:-feat}"; }
+
+# 泳道 → 该读的规范文件
+lane_doc() {
+  case "$1" in
+    需求*) echo "$FLOW_DIR/10-需求.md";;
+    架构*) echo "$FLOW_DIR/20-拆分.md";;
+    总控) echo "$FLOW_DIR/30-总控.md";;
+    审查) echo "$FLOW_DIR/50-审查.md";;
+    验收) echo "$FLOW_DIR/60-验收.md";;
+    运维*) echo "$FLOW_DIR/70-发布运维.md";;
+    *) echo "$FLOW_DIR/40-开发.md";;
+  esac
+}
+
+# ---------- .lane（每个 worktree 根目录一份，不进 git） ----------
+lane_get() { [ -f "${2:-$ROOT}/.lane" ] && awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "${2:-$ROOT}/.lane"; }
+
+# 可改模式的"字面前缀"与"字面后缀"，用来判断两条通配模式是否可能重叠（兼顾前缀与后缀，避免 *.md 与 *.ts 误判）
+pat_prefix() { printf '%s\n' "$1" | sed 's/[*?[].*//'; }
+pat_suffix() { printf '%s\n' "$1" | sed 's/.*[]*?[]//'; }
+pats_overlap() {
+  local a b pa pb sa sb p_ok s_ok
+  set -f
+  for a in $1; do for b in $2; do
+    pa=$(pat_prefix "$a"); pb=$(pat_prefix "$b")
+    p_ok=0
+    case "$pa" in "$pb"*) p_ok=1;; esac
+    case "$pb" in "$pa"*) p_ok=1;; esac
+    [ "$p_ok" -eq 0 ] && continue
+    sa=$(pat_suffix "$a"); sb=$(pat_suffix "$b")
+    s_ok=0
+    case "$sa" in *"$sb") s_ok=1;; esac
+    case "$sb" in *"$sa") s_ok=1;; esac
+    if [ "$s_ok" -eq 1 ]; then set +f; return 0; fi
+  done; done
+  set +f
+  return 1
+}
+
+# ---------- 时间 ----------
+now_str() { date '+%Y-%m-%d %H:%M'; }
+to_epoch() {  # 支持 "2026-12-06 10:00" 和 "2026-12-06T10:00:00Z"
+  local t="$1"
+  case "$t" in
+    *T*Z) date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$t" +%s 2>/dev/null || date -u -d "$t" +%s 2>/dev/null;;
+    *) date -j -f '%Y-%m-%d %H:%M' "$t" +%s 2>/dev/null || date -d "$t" +%s 2>/dev/null;;
+  esac
+}
+hours_since() { local e; e=$(to_epoch "$1"); [ -n "$e" ] && echo $(( ($(date +%s) - e) / 3600 )); }
+
+# gh 可用 = 装了、登录了、且本仓库有 GitHub 远端（结果缓存，避免重复调用）
+has_gh() {
+  if [ -z "${_HAS_GH:-}" ]; then
+    _HAS_GH=no
+    command -v gh >/dev/null 2>&1 && gh repo view --json name >/dev/null 2>&1 && _HAS_GH=yes
+  fi
+  [ "$_HAS_GH" = yes ]
+}

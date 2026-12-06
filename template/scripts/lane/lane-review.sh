@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# 跨模型只读审查派发器：准备只读审查 worktree、组装最小审查上下文，并按指定引擎执行或输出给跨工具调度器（如 Agent HUD）。
+#
+# 用法：
+#   lane-review.sh <PR号|分支名> [选项]
+# 选项：
+#   --engine <auto|codex|claude|gemini|print>  审查引擎（默认 auto：自动选与当前/开发不同的可用 CLI；无 CLI 时退化为 print）
+#   --model <模型名>                           传给 CLI 引擎的模型参数（可选）
+#   --post                                     若目标是 GitHub PR 号，自动把审查结论发到 PR 评论
+#   --prompt-only                              只输出纯提示词正文（便于通过 Agent HUD start_session 或其他 Agent 转发）
+# 环境变量：
+#   LANE_CURRENT_AGENT   当前调用方代理名（claude / codex / antigravity / gemini），auto 选型时会主动避开它
+. "$(dirname "$0")/lib.sh"
+
+target=""; engine="auto"; model=""; post=0; prompt_only=0
+usage() { sed -n '2,12p' "$0"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --engine) engine="${2:-}"; [ -z "$engine" ] && { usage; exit 2; }; shift 2 ;;
+    --model) model="${2:-}"; [ -z "$model" ] && { usage; exit 2; }; shift 2 ;;
+    --post) post=1; shift ;;
+    --prompt-only) prompt_only=1; engine="print"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --*) die "未知选项：$1" ;;
+    *) [ -z "$target" ] && target="$1" || die "多余参数：$1"; shift ;;
+  esac
+done
+[ -z "$target" ] && { usage; exit 2; }
+case "$engine" in
+  auto|codex|claude|gemini|print) ;;
+  *) die "未知 --engine「${engine}」，可选：auto | codex | claude | gemini | print" ;;
+esac
+
+# 1. 定位或创建只读审查 worktree（若已存在则复用，避免重复创建报错）
+wt=""; pr=""; br=""; id=""
+if echo "$target" | grep -qE '^#?[0-9]+$'; then
+  pr="${target#\#}"
+  wt=$(card_wt_path "review-$pr")
+else
+  br="${target#"$REMOTE/"}"
+  id=$(card_id_from_branch "$br")
+  slug="${id:-$(echo "$br" | tr '/ ' '--' | tr -cd 'A-Za-z0-9_-')}"
+  wt=$(card_wt_path "review-$slug")
+fi
+
+if [ ! -d "$wt" ]; then
+  if [ "$prompt_only" = 1 ]; then
+    "$(dirname "$0")/lane-new.sh" --review "$target" >/dev/null || die "创建审查 worktree 失败"
+  else
+    "$(dirname "$0")/lane-new.sh" --review "$target" || die "创建审查 worktree 失败"
+  fi
+fi
+
+# 读 .lane 元信息
+id=$(lane_get 卡号 "$wt")
+pr=$(lane_get PR "$wt")
+br=$(lane_get 分支 "$wt")
+
+# 2. 组装最小化跨模型审查提示词（只读三样：diff + 契约 + AC）
+ctx_text=$(cd "$wt" && bash "$wt/scripts/lane/lane-ctx.sh")
+review_doc=$(cat "$MAIN_WT/$FLOW_DIR/50-审查.md" 2>/dev/null || true)
+
+prompt_file=$(mktemp)
+trap 'rm -f "$prompt_file"' EXIT
+
+cat > "$prompt_file" <<EOF
+你是本仓库的独立【审查泳道】会话（使用与开发不同的模型提供独立视角）。
+
+严格约束：
+- 工作目录（只读 worktree）：$wt
+- 严禁修改、新建或提交任何仓库文件（不要改代码，不要修 bug，只输出审查结论）。
+- 只看三样输入：改动 diff、卡片关联的契约段落、下方卡片的验收标准与引用的需求原文。不要读开发对话或整份交接记录。
+
+$ctx_text
+
+---
+## 审查清单与输出格式参考（$FLOW_DIR/50-审查.md）
+$review_doc
+EOF
+
+# 3. 选择审查引擎（auto 模式下避开当前/默认开发代理，确保真正的跨模型审查）
+pick_engine() {
+  local avoid pref cand
+  avoid="${LANE_CURRENT_AGENT:-$(cfg 默认开发代理 claude)}"
+  pref=$(cfg 默认审查代理 codex)
+  for cand in "$pref" codex claude gemini; do
+    [ -z "$cand" ] && continue
+    [ "$cand" = "$avoid" ] && continue
+    case "$cand" in
+      codex|claude|gemini)
+        if command -v "$cand" >/dev/null 2>&1; then
+          echo "$cand"; return 0
+        fi
+        ;;
+    esac
+  done
+  echo "print"
+}
+
+chosen="$engine"
+[ "$chosen" = auto ] && chosen=$(pick_engine)
+
+if [ "$prompt_only" = 1 ]; then
+  cat "$prompt_file"
+  exit 0
+fi
+
+if [ "$chosen" = print ]; then
+  pref_hint=$(cfg 默认审查代理 codex)
+  echo
+  echo "== 跨模型审查就绪（只读 worktree：${wt}）=="
+  echo "建议审查代理：${pref_hint}（避开开发代理：${LANE_CURRENT_AGENT:-$(cfg 默认开发代理 claude)}）"
+  echo "提示：若在 Antigravity / Claude Code 中接入了 Agent HUD MCP，可直接调用 start_session 派发给 ${pref_hint}；"
+  echo "      或将下方提示词发往独立审查会话。获取纯提示词可用：scripts/lane/lane-review.sh $target --prompt-only"
+  echo "----------------------------------------"
+  cat "$prompt_file"
+  exit 0
+fi
+
+# 4. 执行本地 CLI 跨模型只读审查
+command -v "$chosen" >/dev/null 2>&1 || die "找不到 CLI「${chosen}」；可改用 --engine print 配合 Agent HUD / 桌面端派发"
+out_file=$(mktemp)
+trap 'rm -f "$prompt_file" "$out_file"' EXIT
+
+echo "== 正在调用 ${chosen}${model:+ ($model)} 进行只读审查（worktree：${wt}）=="
+set -o pipefail
+rc=0
+case "$chosen" in
+  codex)
+    if [ -n "$model" ]; then
+      codex exec --sandbox read-only -C "$wt" -m "$model" - < "$prompt_file" | tee "$out_file" || rc=$?
+    else
+      codex exec --sandbox read-only -C "$wt" - < "$prompt_file" | tee "$out_file" || rc=$?
+    fi
+    ;;
+  claude)
+    (
+      cd "$wt" || exit 2
+      if [ -n "$model" ]; then
+        claude -p --model "$model" --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr diff:*)" < "$prompt_file"
+      else
+        claude -p --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr diff:*)" < "$prompt_file"
+      fi
+    ) | tee "$out_file" || rc=$?
+    ;;
+  gemini)
+    (
+      cd "$wt" || exit 2
+      if [ -n "$model" ]; then
+        gemini -m "$model" -p "$(cat "$prompt_file")"
+      else
+        gemini -p "$(cat "$prompt_file")"
+      fi
+    ) | tee "$out_file" || rc=$?
+    ;;
+esac
+
+[ "$rc" -ne 0 ] && die "审查引擎 ${chosen} 执行失败（退出码 ${rc}）"
+
+if [ "$post" = 1 ]; then
+  [ -n "$pr" ] || die "--post 仅适用于 GitHub PR 号（当前目标是分支 ${br}）"
+  has_gh || die "--post 需要已登录的 gh"
+  gh pr review "$pr" --comment --body-file "$out_file" && echo "✅ 审查结论已发到 PR #$pr"
+fi

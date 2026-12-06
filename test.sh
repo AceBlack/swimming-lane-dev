@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# 多泳道开发标准包端到端自测脚本（仅依赖 bash + git，不修改当前目录）
+set -u
+
+PKG_DIR=$(cd "$(dirname "$0")" && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/lane-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+pass=0; fail=0
+ok()  { echo "✅ $*"; pass=$((pass+1)); }
+bad() { echo "❌ $*"; fail=$((fail+1)); }
+assert_eq() {
+  if [ "$1" = "$2" ]; then ok "$3"
+  else bad "$3（期望：$2，实际：$1）"; fi
+}
+assert_contains() {
+  if printf '%s' "$1" | grep -qF "$2"; then ok "$3"
+  else bad "$3（未找到：$2）"; fi
+}
+assert_not_contains() {
+  if ! printf '%s' "$1" | grep -qF "$2"; then ok "$3"
+  else bad "$3（不应包含：$2）"; fi
+}
+
+init_repo() {
+  local dir="$1"
+  mkdir -p "$dir"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.email "test@example.com"
+  git -C "$dir" config user.name "Test"
+}
+
+echo "== 1. 语法检查 =="
+if bash -n "$PKG_DIR/install.sh" "$PKG_DIR"/template/scripts/lane/*.sh "$PKG_DIR/template/.githooks/pre-commit"; then
+  ok "全部脚本 bash -n 通过"
+else
+  bad "存在语法错误"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  if python3 - "$PKG_DIR" <<'PY'
+import glob, os, re, sys
+pkg = sys.argv[1]
+files = [os.path.join(pkg, "install.sh"), os.path.join(pkg, "template/.githooks/pre-commit")] + glob.glob(os.path.join(pkg, "template/scripts/lane/*.sh"))
+bad = []
+for p in files:
+    with open(p) as f:
+        for i, line in enumerate(f, 1):
+            for m in re.finditer(r"\$([A-Za-z_][A-Za-z0-9_]*)([^\x00-\x7f])", line):
+                bad.append(f"{os.path.basename(p)}:{i}:{m.group(0)}")
+if bad:
+    print(" ", ", ".join(bad), file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    ok "全部脚本无 bash 3.2 非 ASCII 变量粘连隐患"
+  else
+    bad "存在未加花括号的 \$var+中文标点"
+  fi
+fi
+
+echo; echo "== 2. install.sh：dry-run / preset / agent / Husky 保护 / 换行安全 / upgrade =="
+r1="$TMP/repo-install"
+init_repo "$r1"
+printf 'node_modules/' > "$r1/.gitignore"  # 故意不带末尾换行
+git -C "$r1" config core.hooksPath .husky
+
+out=$("$PKG_DIR/install.sh" "$r1" --preset fullstack --agent both --dry-run 2>&1)
+[ ! -f "$r1/.lanes" ] && ok "--dry-run 未写入文件" || bad "--dry-run 意外写入了文件"
+assert_contains "$out" "core.hooksPath = .husky" "检测到已有 Husky hooksPath 提示"
+
+out=$("$PKG_DIR/install.sh" --preset fullstack --agent both "$r1" 2>&1)
+[ -f "$r1/.lanes" ] && [ -f "$r1/CLAUDE.md" ] && [ -f "$r1/AGENTS.md" ] && ok "参数乱序 + fullstack + both 安装成功" || bad "安装文件不全"
+assert_contains "$(cat "$r1/.lanes")" "prisma/migrations/*" "fullstack 预设生效"
+assert_eq "$(git -C "$r1" config core.hooksPath)" ".husky" "未覆盖已有 core.hooksPath"
+grep -qxF "node_modules/" "$r1/.gitignore" && grep -qxF ".lane" "$r1/.gitignore" && ok ".gitignore 无尾随换行时未拼坏原行" || bad ".gitignore 追加损坏"
+
+# 测试 --upgrade：保留自定义 .lanes，更新脚本
+echo "# custom-keep" >> "$r1/.lanes"
+echo "# old-script" > "$r1/scripts/lane/lane-guard.sh"
+out=$("$PKG_DIR/install.sh" "$r1" --upgrade 2>&1)
+assert_contains "$(cat "$r1/.lanes")" "# custom-keep" "--upgrade 保留 .lanes 自定义内容"
+assert_not_contains "$(cat "$r1/scripts/lane/lane-guard.sh")" "# old-script" "--upgrade 刷新 scripts/lane/"
+
+echo; echo "== 3. 完整业务流程（含远端 bare repo 模拟 PR 合并与分叉） =="
+bare="$TMP/origin.git"
+git init -q --bare "$bare"
+repo="$TMP/app"
+init_repo "$repo"
+git -C "$repo" remote add origin "$bare"
+
+"$PKG_DIR/install.sh" "$repo" >/dev/null
+git -C "$repo" add -A
+git -C "$repo" commit -q -m "chore: 接入多泳道标准"
+git -C "$repo" push -q -u origin main
+
+# 写一份带 REQ-001 的 PRD
+cat > "$repo/docs/需求/PRD.md" <<'EOF'
+# App PRD
+### REQ-001 用户绑定
+- AC-001-1：Given 有效码 When 绑定 Then 成功
+### REQ-002 账单查询
+- AC-002-1：Given 已登录 When 查询 Then 返回列表
+EOF
+
+# 写测试卡：BE-01、BE-02、BE-03a、BE-03b、FIX-01
+cat > "$repo/docs/任务卡/BE-01.md" <<'EOF'
+---
+卡号: BE-01
+标题: 用户绑定 | 接口
+短名: user-bind
+泳道: 后端
+状态: 就绪
+状态时间: 2026-12-06 07:00
+需求: REQ-001
+依赖:
+可改: server/user/* server/db/migration/*_user.sql
+契约: api/openapi.yaml#/user
+验收命令: echo ok
+测试库: 是
+需验收: 否
+估时: 1d
+---
+## 验收标准
+- [ ] AC-001-1
+EOF
+
+cat > "$repo/docs/任务卡/BE-02.md" <<'EOF'
+---
+卡号: BE-02
+标题: 账单查询
+短名: billing-list
+泳道: 后端
+状态: 就绪
+状态时间: 2026-12-06 07:00
+需求: REQ-002
+依赖:
+可改: server/billing/* server/db/migration/*_billing.sql
+契约: api/openapi.yaml#/billing
+验收命令: echo ok
+测试库: 否
+需验收: 否
+估时: 1d
+---
+EOF
+
+cat > "$repo/docs/任务卡/BE-03a.md" <<'EOF'
+---
+卡号: BE-03a
+标题: 拆卡A
+短名: split-a
+泳道: 后端
+状态: 未就绪
+状态时间: 2026-12-06 07:00
+需求: REQ-001
+依赖: BE-01
+可改: server/split-a/*
+验收命令: echo ok
+测试库: 否
+估时: 0.5d
+---
+EOF
+
+cat > "$repo/docs/任务卡/BE-03b.md" <<'EOF'
+---
+卡号: BE-03b
+标题: 拆卡B
+短名: split-b
+泳道: 后端
+状态: 未就绪
+状态时间: 2026-12-06 07:00
+需求: REQ-001
+依赖: BE-01
+可改: server/split-b/*
+验收命令: echo ok
+测试库: 否
+估时: 0.5d
+---
+EOF
+
+cat > "$repo/docs/任务卡/FIX-01.md" <<'EOF'
+---
+卡号: FIX-01
+标题: 修复空指针
+短名: null-fix
+泳道: 后端
+状态: 就绪
+状态时间: 2026-12-06 07:00
+需求:
+依赖:
+可改: server/fix/*
+验收命令: echo ok
+测试库: 否
+估时: 0.5d
+---
+EOF
+
+mkdir -p "$repo/server/user/db/migration"
+echo "-- v1" > "$repo/server/user/db/migration/V1__init.sql"
+git -C "$repo" add -A
+git -C "$repo" commit -q --no-verify -m "chore: 初始化卡片与已有迁移"
+git -C "$repo" push -q origin main
+
+# 3.1 验证 lane-board：标题含 |、前后缀重叠判断不误杀 *_user.sql vs *_billing.sql
+board_out=$(cd "$repo" && bash scripts/lane/lane-board.sh)
+assert_contains "$board_out" '用户绑定 \| 接口' "lane-board 正确转义标题中的 |"
+(cd "$repo" && bash scripts/lane/lane-board.sh --write >/dev/null && bash scripts/lane/lane-board.sh --check >/dev/null) \
+  && ok "lane-board --write & --check 通过" || bad "lane-board --check 失败"
+
+# 3.2 验证 lane-health 中文路径 quotepath 不误报
+# 此时 docs/看板.md 已修改但未提交，按规则不应判为「卡片/看板以外的未提交改动」
+health_out=$(cd "$repo" && bash scripts/lane/lane-health.sh 2>&1 || true)
+assert_contains "$health_out" "🟢 除卡片 / 看板外无未提交改动" "lane-health 正确识别中文路径 docs/看板.md（无 quotepath 误报）"
+
+# 3.3 验证主目录有 .DS_Store 未跟踪文件时，lane-new.sh 的 pre-commit --staged 不被误拦
+touch "$repo/.DS_Store"
+git -C "$repo" add docs/看板.md && git -C "$repo" commit -q -m "chore(看板): 更新看板"
+(cd "$repo" && bash scripts/lane/lane-new.sh BE-01 >/dev/null) \
+  && ok "主目录含未跟踪 .DS_Store 时 lane-new.sh 正常通过 pre-commit --staged" || bad "lane-new.sh 被 .DS_Store 误拦"
+
+# 验证 BE-02 与 BE-01 的 *_user.sql vs *_billing.sql 不误报重叠，可以并行开工
+(cd "$repo" && bash scripts/lane/lane-new.sh BE-02 >/dev/null) \
+  && ok "lane-new.sh 允许 *_user.sql 与 *_billing.sql 并行开工（无前缀误杀）" || bad "BE-02 被误判重叠"
+
+# 验证 FIX-01 自动推导出 fix/ 分支
+(cd "$repo" && bash scripts/lane/lane-new.sh FIX-01 >/dev/null)
+fix_br=$(cd "$TMP/app-FIX-01" && git rev-parse --abbrev-ref HEAD)
+assert_eq "$fix_br" "fix/FIX-01-null-fix" "FIX-01 自动使用 fix/ 分支前缀"
+
+# 验证拆卡 BE-03a / BE-03b 端口不冲突
+p3a=$(cd "$repo" && bash -c '. scripts/lane/lib.sh; card_ports BE-03a')
+p3b=$(cd "$repo" && bash -c '. scripts/lane/lib.sh; card_ports BE-03b')
+[ "$p3a" != "$p3b" ] && ok "拆卡端口不冲突：$p3a vs $p3b" || bad "拆卡端口冲突：$p3a"
+
+# 验证 settings.local.json 包含 Write deny 与 PreToolUse lane-guard.sh
+settings_be01=$(cat "$TMP/app-BE-01/.claude/settings.local.json")
+assert_contains "$settings_be01" '"Write(//' "Layer 2 包含 Write deny"
+assert_contains "$settings_be01" "lane-guard.sh" "Layer 2 包含 PreToolUse lane-guard.sh"
+
+echo; echo "== 4. lane-guard.sh 实时白名单守卫 =="
+wt1="$TMP/app-BE-01"
+run_guard() {
+  printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1" | (cd "$wt1" && bash scripts/lane/lane-guard.sh >/dev/null 2>&1)
+}
+run_guard "$wt1/server/user/Bind.java" && ok "guard 放行【可改】内文件" || bad "guard 误拦合法文件"
+run_guard "$wt1/docs/交接记录/BE-01.md" && ok "guard 放行本卡交接记录" || bad "guard 误拦本卡交接"
+run_guard "$wt1/server/billing/Bill.java" && bad "guard 漏拦跨模块文件" || ok "guard 实时拦截跨模块文件"
+run_guard "$wt1/docs/交接记录/BE-02.md" && bad "guard 漏拦他卡交接" || ok "guard 实时拦截他卡交接"
+run_guard "$wt1/.lanes" && bad "guard 漏拦总控专属 .lanes" || ok "guard 实时拦截 .lanes"
+run_guard "$wt1/.env" && bad "guard 漏拦 .env" || ok "guard 实时拦截 .env"
+run_guard "$wt1/server/user/db/migration/V1__init.sql" && bad "guard 漏拦已合入只增迁移" || ok "guard 实时拦截已合入只增迁移"
+run_guard "/tmp/outside-evidence.png" && ok "guard 放行仓库外证据文件" || bad "guard 误拦仓库外文件"
+
+echo; echo "== 5. lane-check.sh（越界 / 只增 / 禁止 / 禁止例外 / 交接 / CI 模式） =="
+mkdir -p "$wt1/server/user" "$wt1/docs/交接记录"
+echo "ok" > "$wt1/server/user/Bind.java"
+echo "# BE-01" > "$wt1/docs/交接记录/BE-01.md"
+(cd "$wt1" && bash scripts/lane/lane-check.sh >/dev/null) && ok "合法改动 + 本卡交接通过 lane-check" || bad "合法改动未通过 lane-check"
+
+echo "secret" > "$wt1/.env"
+(cd "$wt1" && bash scripts/lane/lane-check.sh >/dev/null) && bad "lane-check 漏拦 .env" || ok "lane-check 拦截 .env"
+rm -f "$wt1/.env"
+
+echo "FOO=" > "$wt1/server/user/.env.example"
+(cd "$wt1" && bash scripts/lane/lane-check.sh >/dev/null) && ok "lane-check 放行 .env.example（!禁止例外）" || bad "lane-check 误拦 .env.example"
+
+echo "-- tampered" >> "$wt1/server/user/db/migration/V1__init.sql"
+(cd "$wt1" && bash scripts/lane/lane-check.sh >/dev/null) && bad "lane-check 漏拦修改已合入迁移" || ok "lane-check 拦截修改已合入迁移（!只增）"
+git -C "$wt1" checkout -- server/user/db/migration/V1__init.sql
+
+# 提交合法改动并推到远端
+git -C "$wt1" add -A
+git -C "$wt1" commit -q -m "feat(server): BE-01 用户绑定"
+git -C "$wt1" push -q origin feat/BE-01-user-bind
+
+# 验证 lane-check --ci 模式
+ci_out=$(cd "$wt1" && LANE_BRANCH=feat/BE-01-user-bind LANE_BASE=origin/main bash scripts/lane/lane-check.sh --ci 2>&1) \
+  && ok "lane-check --ci 模式通过" || bad "lane-check --ci 失败：$ci_out"
+
+echo; echo "== 6. lane-ctx.sh（预览 + 无 gh 分支审查模式） =="
+ctx_prev=$(cd "$repo" && bash scripts/lane/lane-ctx.sh BE-01)
+assert_contains "$ctx_prev" "端口：前端=6301 后端=8301" "lane-ctx 预览显示推算端口"
+assert_contains "$ctx_prev" "测试库：app_test_be_01" "lane-ctx 预览显示测试库"
+assert_contains "$ctx_prev" "REQ-001" "lane-ctx 自动摘录需求原文"
+
+(cd "$repo" && bash scripts/lane/lane-new.sh --review feat/BE-01-user-bind >/dev/null) \
+  && ok "无 gh 时支持 --review <分支名>" || bad "--review <分支名> 失败"
+ctx_rev=$(cd "$TMP/app-review-BE-01" && bash scripts/lane/lane-ctx.sh)
+assert_contains "$ctx_rev" "git diff origin/main...HEAD" "分支审查模式给出 git diff 指引"
+
+echo; echo "== 6b. lane-review.sh 跨模型审查派发器与 SKILL.md 校验 =="
+# 复用已存在的审查 worktree 输出纯提示词（供 Agent HUD start_session 转发）
+rev_prompt=$(cd "$repo" && bash scripts/lane/lane-review.sh feat/BE-01-user-bind --prompt-only)
+assert_contains "$rev_prompt" "独立【审查泳道】" "lane-review --prompt-only 复用 worktree 并生成审查提示词"
+assert_contains "$rev_prompt" "REQ-001" "lane-review 提示词包含需求原文"
+
+# 构造模拟 codex / claude CLI，验证 auto 引擎避开当前/开发代理
+fake_bin="$TMP/fake-bin"
+mkdir -p "$fake_bin"
+cat > "$fake_bin/codex" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "REVIEW_BY=codex"
+EOF
+cat > "$fake_bin/claude" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "REVIEW_BY=claude"
+EOF
+chmod +x "$fake_bin/codex" "$fake_bin/claude"
+
+rev_from_claude=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=claude bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
+assert_contains "$rev_from_claude" "REVIEW_BY=codex" "Claude 发起 auto 审查自动派给 Codex"
+
+rev_from_codex=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=codex bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
+assert_contains "$rev_from_codex" "REVIEW_BY=claude" "Codex 发起 auto 审查自动避开自身派给 Claude"
+
+# 校验 SKILL.md frontmatter
+[ -f "$PKG_DIR/SKILL.md" ] && grep -q '^name: swimming-lane-dev$' "$PKG_DIR/SKILL.md" && grep -q '^description:' "$PKG_DIR/SKILL.md" \
+  && ok "SKILL.md frontmatter 格式有效" || bad "SKILL.md 缺失或 frontmatter 无效"
+
+echo; echo "== 7. lane-done.sh（远端合入 + 本地 main 分叉时仍正确识别已交接 + 清理审查 worktree + 解锁下游） =="
+# 在临时克隆里模拟 GitHub 上 squash/merge PR 到 origin/main（此时本地 repo/main 还有未推送的看板提交，形成分叉）
+remote_clone="$TMP/remote-merge"
+git clone -q "$bare" "$remote_clone"
+git -C "$remote_clone" config user.email "merge@example.com"
+git -C "$remote_clone" config user.name "Merge"
+git -C "$remote_clone" merge -q --no-ff origin/feat/BE-01-user-bind -m "Merge PR #1"
+git -C "$remote_clone" push -q origin main
+
+done_out=$(cd "$repo" && bash scripts/lane/lane-done.sh --merged BE-01 2>&1)
+assert_contains "$done_out" "BE-01 → 已交接" "本地 main 分叉时仍从 origin/main 识别到交接记录（状态为已交接）"
+assert_contains "$done_out" "BE-03a" "列出解锁的下游卡 BE-03a"
+[ ! -d "$TMP/app-BE-01" ] && ok "已清理开发 worktree" || bad "未清理开发 worktree"
+[ ! -d "$TMP/app-review-BE-01" ] && ok "已联动清理审查 worktree" || bad "未清理审查 worktree"
+
+echo; echo "== 8. @总控提交策略 manual 模式 & 真实重叠拦截 =="
+sed -i.bak 's/@总控提交策略 auto/@总控提交策略 manual/' "$repo/.lanes" && rm -f "$repo/.lanes.bak"
+head_before=$(git -C "$repo" rev-parse HEAD)
+(cd "$repo" && bash scripts/lane/lane-done.sh --cancel FIX-01 >/dev/null)
+head_after=$(git -C "$repo" rev-parse HEAD)
+assert_eq "$head_before" "$head_after" "@总控提交策略 manual 下不自动提交到 main"
+
+# 构造一张与在途卡 BE-02 (server/billing/*) 真实重叠的卡，验证 lane-new.sh 拦截
+cat > "$repo/docs/任务卡/BE-09.md" <<'EOF'
+---
+卡号: BE-09
+标题: 账单导出
+短名: billing-export
+泳道: 后端
+状态: 就绪
+状态时间: 2026-12-06 07:00
+需求: REQ-002
+依赖:
+可改: server/billing/export/*
+验收命令: echo ok
+测试库: 否
+估时: 0.5d
+---
+EOF
+(cd "$repo" && bash scripts/lane/lane-new.sh BE-09 >/dev/null 2>&1) \
+  && bad "lane-new.sh 漏拦真实范围重叠" || ok "lane-new.sh 正确拦截与 BE-02 的真实范围重叠"
+
+# 验证 blockers() 不把已取消/已完成的卡计入阻塞数
+board_after=$(cd "$repo" && bash scripts/lane/lane-board.sh)
+assert_contains "$board_after" "| BE-01 | 后端 | 用户绑定 \\| 接口 | 已交接 |" "看板状态已同步为已交接"
+
+echo
+echo "==============================="
+echo "自测汇总：✅ 通过 $pass · ❌ 失败 $fail"
+echo "==============================="
+[ "$fail" -eq 0 ]

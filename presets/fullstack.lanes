@@ -1,0 +1,48 @@
+# 多泳道规则文件（全栈单仓预设：Next.js / Nuxt / SvelteKit / Remix 等）
+# 路径模式是 shell case 通配：* 可跨目录，? 单字符，[abc] 字符集。
+# 根目录依赖文件（package.json、pnpm-lock.yaml 等）如需修改，建议归「运维」或由单张卡在【可改】显式声明且不并行。
+
+# ======================== 泳道（按项目目录改） ========================
+总控   docs/任务卡/* docs/看板.md docs/计划/* docs/发布/* docs/交接记录/总控/* .lanes CLAUDE.md AGENTS.md
+需求   docs/需求/*
+架构   *
+契约   api/* src/types/* src/contracts/* docs/决策/*
+后端   src/server/* src/app/api/* src/lib/* prisma/*
+前端   src/components/* src/app/* src/hooks/* src/styles/* public/*
+测试   e2e/* tests/* docs/测试/*
+运维   deploy/* scripts/* .github/* docs/运维/* package.json pnpm-lock.yaml package-lock.json
+文档   docs/*
+审查   -
+验收   -
+
+# ======================== 全局规则 ========================
+!公共      docs/交接记录/*
+!禁止      .env */.env .env.* */.env.* *.pem *.key *.p12 secrets/*
+!禁止例外  *.example *.sample
+!只增      prisma/migrations/* drizzle/*
+!总控专属  docs/任务卡/* docs/看板.md .lanes CLAUDE.md AGENTS.md
+
+# ======================== 配置 ========================
+@主分支      main
+@远端        origin
+@卡号格式    [A-Z]+-[0-9]+[a-z]?
+@开发线      ARC=1 CT=2 BE=3 FE=4 QA=5 OPS=6 DOC=7 REQ=8 FIX=9
+@端口基数    前端=3000 后端=4000
+@分支类型    后端=feat 前端=feat 契约=feat 架构=docs 需求=docs 文档=docs 测试=test 运维=chore
+@worktree    ../{仓库}-{卡号}
+@测试库前缀  app_test_
+@测试库命令  none
+@WIP         开发=3 待审查=2 待合并=2 会话=6
+@PR超时      24
+@状态超时    48
+@待人定超时  48
+@落后告警    20
+@任务卡目录  docs/任务卡
+@看板文件    docs/看板.md
+@交接目录    docs/交接记录
+@需求目录    docs/需求
+@流程目录    docs/流程
+@总控提交策略 auto
+@默认开发代理 claude
+@默认审查代理 codex
+@自动审查提示 G0 G1 G2 G4

@@ -1,0 +1,36 @@
+name: lane-check
+
+# 泳道隔离检查：卡号从分支名 <类型>/<卡号>-<短名> 取，泳道和【可改】从任务卡读；
+# 分支里没有卡号时，用 PR 标签 lane:<泳道> 指定泳道。设成分支保护的必过检查。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  lane:
+    name: lane · 泳道隔离
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 泳道隔离检查
+        env:
+          LANE_BRANCH: ${{ github.head_ref }}
+          LANE_BASE: origin/${{ github.base_ref }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          lane=$(printf '%s' "$LABELS" | tr ',' '\n' | sed -n 's/^lane://p' | head -1)
+          if [ -n "$lane" ]; then
+            bash scripts/lane/lane-check.sh --ci --lane "$lane"
+          else
+            bash scripts/lane/lane-check.sh --ci
+          fi
+
+      - name: 任务卡一致性
+        run: bash scripts/lane/lane-board.sh --check
