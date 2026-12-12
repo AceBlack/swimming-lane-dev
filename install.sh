@@ -154,6 +154,18 @@ if [ "$labels" = 1 ]; then
 fi
 
 echo "== 完成：新增 $copied · 更新 $updated · 跳过 $skipped =="
+if [ "$upgrade" = 1 ] && [ -f "$dst/.lanes" ]; then
+  miss=""
+  grep -q '^@泳道代理' "$dst/.lanes" || miss="$miss @泳道代理"
+  grep -q '^@审查矩阵' "$dst/.lanes" || miss="$miss @审查矩阵"
+  grep -q '^@段端口基数' "$dst/.lanes" || miss="$miss @段端口基数"
+  grep -qF '[0-9]+[a-z]?-[A-Z]+' "$dst/.lanes" || miss="$miss @卡号格式(分段)"
+  if [ -n "$miss" ]; then
+    echo
+    echo "ℹ️  .lanes 未被升级改动，缺少 v3 配置：${miss}"
+    echo "   不补也能照旧运行；要用「按泳道分代理」和「功能号-段」卡号，请参照标准包 template/.lanes 的配置段手工补上。"
+  fi
+fi
 if [ "$upgrade" = 0 ] && [ "$dry" = 0 ]; then
 cat <<EOF
 

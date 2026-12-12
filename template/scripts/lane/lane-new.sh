@@ -135,7 +135,10 @@ fi
 
 # ---------------- 开发泳道 ----------------
 id="$target"
-echo "$id" | grep -qE "^($CARD_RE)$" || die "卡号 $id 不符合格式 $CARD_RE"
+if ! echo "$id" | grep -qE "^($CARD_RE)$"; then
+  is_seg_id "$id" && die "卡号 $id 不符合格式 ${CARD_RE}。要用「功能号-段」卡号，请把 .lanes 的 @卡号格式 改为 [A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+"
+  die "卡号 $id 不符合格式 $CARD_RE"
+fi
 card_exists "$id" || die "没有任务卡 $CARD_DIR/$id.md"
 lane=$(card_field "$id" 泳道); short=$(card_field "$id" 短名); st=$(card_field "$id" 状态)
 lane_exists "$lane" || die "卡片泳道「${lane}」不在 .lanes 里"
@@ -164,9 +167,32 @@ for o in $(cards_all); do
 done
 [ "$problems" -gt 0 ] && die "$problems 项不满足，未开工"
 
+# 以下是硬错误，--force 也不放行：代理取值、端口越界 / 卡内重复 / 与在途卡冲突
+hard=0
+hard_err() { echo "❌ $*"; hard=$((hard+1)); }
+agent=$(card_agent "$id")
+in_list "$agent" "$AGENTS_ALLOWED" || hard_err "代理「${agent}」不认识，只能是：${AGENTS_ALLOWED}（区分大小写）"
+myports=$(card_ports "$id" 2>/dev/null)
+seen=" "
+for mp in $myports; do
+  v="${mp#*=}"
+  { [ "$v" -ge 1 ] && [ "$v" -le 65535 ]; } 2>/dev/null || hard_err "端口 ${mp} 超出 1–65535（调 @端口基数 / @段端口基数）"
+  case "$seen" in *" $v "*) hard_err "本卡前后端端口重复：${v}（调 @端口基数 / @段端口基数）";; esac
+  seen="$seen$v "
+done
+# 端口由卡号推出；两种卡号格式混用时可能撞端口，开工前和在途卡逐个比对
+for o in $(cards_all); do
+  [ "$o" = "$id" ] && continue
+  in_list "$(card_field "$o" 状态)" "$ACTIVE_STATUSES" || continue
+  for pp in $(card_ports "$o" 2>/dev/null); do
+    case "$seen" in *" ${pp#*=} "*) hard_err "端口 ${pp#*=} 和在途卡 $o 冲突（改 @端口基数 / @段端口基数，或换卡号）";; esac
+  done
+done
+[ "$hard" -gt 0 ] && die "$hard 项硬错误（--force 不放行），未开工"
+
 btype=$(card_field "$id" 类型)
 if [ -z "$btype" ]; then
-  case "$id" in FIX-*) btype=fix;; *) btype=$(lane_branch_type "$lane");; esac
+  case "$id" in FIX-*|*-FIX) btype=fix;; *) btype=$(lane_branch_type "$lane");; esac
 fi
 branch="$btype/$id-$short"
 ports=$(card_ports "$id"); db=""
@@ -186,7 +212,7 @@ else
   git worktree add -q -b "$branch" "$wt" "$BASE_REF" || die "建 worktree 失败"
   echo "✅ worktree $wt · 分支 ${branch}（基于 ${BASE_REF}）"
 fi
-write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db"
+write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db" "代理=$agent"
 echo "✅ 写入 .lane 和 .claude/settings.local.json（$lane 泳道权限 + 实时守卫）"
 
 if [ -n "$db" ]; then
@@ -208,7 +234,11 @@ else
 fi
 title=$(card_field "$id" 标题)
 echo
-echo "下一步：在 $wt 打开新会话"
+echo "下一步：在 $wt 用【${agent}】打开新会话（审查将交给 $(review_agent_for "$agent")）"
 echo "  会话标题：[$lane] $id $title"
 echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
-echo "  CLI：cd '$wt' && claude '开工'"
+case "$agent" in
+  claude) echo "  CLI：cd '$wt' && claude '开工'";;
+  codex)  echo "  CLI：cd '$wt' && codex '开工'";;
+  *)      echo "  客户端：${agent}（可经 Agent HUD start_session 派发到该目录）";;
+esac

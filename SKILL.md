@@ -45,7 +45,7 @@ description: >-
    ```
    - 若输出提示已有 `core.hooksPath`（如 `.husky`），不要覆盖它，按提示将 `bash scripts/lane/lane-check.sh --staged || exit 1` 追加到原 `pre-commit`。
 3. **贴合项目自动初始化**：
-   - 根据仓库真实目录调整 `.lanes` 的泳道路径、`!只增` 迁移路径、`@默认开发代理`、`@默认审查代理`、`@总控提交策略`（仓库开分支保护且不能直推 `main` 时设为 `manual`）。
+   - 根据仓库真实目录调整 `.lanes` 的泳道路径、`!只增` 迁移路径、`@泳道代理`（每条泳道由哪个 AI 写）、`@审查矩阵`、`@总控提交策略`（仓库开分支保护且不能直推 `main` 时设为 `manual`）。
    - 若是**存量项目**，扫描模块与构建/测试命令填入 `CLAUDE.md`（和 `AGENTS.md`）的「项目地图」。
 4. **验证并提示提交基线**：
    - 确认 `bash scripts/lane/lane-board.sh --check` 通过。
@@ -57,9 +57,9 @@ description: >-
 ## 三、跨模型只读审查编排（核心能力）
 
 **铁律：绝不用写代码的同一个模型审自己的代码。**
-- 在 **Antigravity** 中开发 → 指派 **Codex** 或 **Claude Code** 审查。
-- 在 **Claude Code** 中开发 → 指派 **Codex**、**Antigravity**、**Gemini** 或其他异构客户端审查。
-- 在 **Codex** 中开发 → 指派 **Claude Code** 或 **Antigravity** 审查。
+- 写代码的代理 = 卡片 `代理:`，留空按 `.lanes` 的 `@泳道代理`（默认后端 / 测试 / 运维 → Codex，其余 → Claude）。
+- 审查方 = `.lanes` 的 `@审查矩阵` 查表（默认 Claude → Codex，Codex → Claude，Antigravity → Claude），脚本保证结果不等于写代码的代理。
+- 派卡时 `lane-new.sh` 会提示用哪个代理开会话；审查时 `lane-review.sh` 输出「建议审查代理」，派发以它为准。
 
 ### 派发步骤（三条通道自动衔接）
 
@@ -74,7 +74,7 @@ description: >-
 2. **选择派发通道（按优先级）**：
    - **通道 A：Agent HUD MCP 跨客户端直接指派（优先，适合 Antigravity ↔ Codex ↔ Claude Code ↔ DeepSeek/Kimi）**
      1. 检查当前环境是否具备 `agent-hud` MCP 工具（`list_sessions` / `start_session`）。
-     2. 调用 `list_sessions` 查看可用客户端与 `startFolders`；确定异构目标 `client`（优先取 `.lanes` 的 `@默认审查代理`，若与当前自身相同则换另一个可用客户端）。
+     2. 调用 `list_sessions` 查看可用客户端与 `startFolders`；目标 `client` 取 `lane-review.sh` 输出的「建议审查代理」（按 `@审查矩阵` 查表，已避开写代码的代理）；该客户端不可用时换另一个不等于写代码代理的客户端。
      3. 决定 `folder`：若审查 worktree 路径在 `startFolders` 中则直接传它；否则传项目主目录，并在 `text` 开头强调 `请只读检查 worktree <wt>，严禁修改任何文件`。
      4. 调用 `start_session(client=<目标>, folder=<目录>, text=<审查提示词>, require_reply=true)`。
      5. 收到审查回复后，汇总 🔴 / 🟡 项汇报用户：有 🔴 则 `lane-status.sh <卡> 修复中` 退回开发会话；无 🔴 则推进至 `待验收` 或 `待合并`；若是 GitHub PR 且用户同意，代发 PR 评论。

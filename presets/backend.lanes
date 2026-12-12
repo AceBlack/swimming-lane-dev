@@ -23,7 +23,7 @@
 # ======================== 配置 ========================
 @主分支      main
 @远端        origin
-@卡号格式    [A-Z]+-[0-9]+[a-z]?
+@卡号格式    [A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+   # 两种都认：BE-03、FE-12a（按泳道编号）；256-BE、256b-FE（功能号-段，D8 纵切卡内分段）
 @开发线      ARC=1 CT=2 BE=3 QA=5 OPS=6 DOC=7 REQ=8 FIX=9
 @端口基数    后端=8000
 @分支类型    后端=feat 契约=feat 架构=docs 需求=docs 文档=docs 测试=test 运维=chore
@@ -41,6 +41,9 @@
 @需求目录    docs/需求
 @流程目录    docs/流程
 @总控提交策略 auto
-@默认开发代理 claude
-@默认审查代理 codex
+@默认开发代理 claude                  # 卡片和 @泳道代理 都没写时的兜底：claude | codex | antigravity | gemini
+@默认审查代理 codex                   # @审查矩阵 没写到时的兜底审查方
+@泳道代理    需求=claude 架构=claude 契约=claude 后端=codex 测试=codex 运维=codex 文档=claude   # 写代码的代理；卡片「代理:」可覆盖；有设计稿可拆 UI 泳道并设 UI=antigravity
+@审查矩阵    claude=codex codex=claude antigravity=claude gemini=claude   # 写代码的代理 → 审查代理，谁写都不审自己
+@段端口基数  前端=20000 后端=40000   # 分段卡号（256-BE）的端口：基数 + ((功能号 % 500) × 4 + 拆卡字母) × 10 + 段的开发线序号
 @自动审查提示 G0 G1 G2 G4

@@ -83,7 +83,7 @@ assert_not_contains "$(cat "$r1/scripts/lane/lane-guard.sh")" "# old-script" "--
 
 echo; echo "== 3. 完整业务流程（含远端 bare repo 模拟 PR 合并与分叉） =="
 bare="$TMP/origin.git"
-git init -q --bare "$bare"
+git init -q --bare -b main "$bare"
 repo="$TMP/app"
 init_repo "$repo"
 git -C "$repo" remote add origin "$bare"
@@ -308,11 +308,19 @@ echo "REVIEW_BY=claude"
 EOF
 chmod +x "$fake_bin/codex" "$fake_bin/claude"
 
+# 老项目（.lanes 没有 @泳道代理）：写代码的代理由 LANE_CURRENT_AGENT 决定
+sed -i.bak '/^@泳道代理/d' "$repo/.lanes" && rm -f "$repo/.lanes.bak"
+# 老版本 lane-new 建的 worktree，.lane 里没有「代理=」
+sed -i.bak '/^代理=/d' "$TMP/app-BE-01/.lane" && rm -f "$TMP/app-BE-01/.lane.bak"
 rev_from_claude=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=claude bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
 assert_contains "$rev_from_claude" "REVIEW_BY=codex" "Claude 发起 auto 审查自动派给 Codex"
 
 rev_from_codex=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=codex bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
 assert_contains "$rev_from_codex" "REVIEW_BY=claude" "Codex 发起 auto 审查自动避开自身派给 Claude"
+git -C "$repo" checkout -q -- .lanes
+# 配置了 @泳道代理（后端=codex）：以卡片代理为准，LANE_CURRENT_AGENT 不再决定审查方
+rev_by_card=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=claude bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
+assert_contains "$rev_by_card" "REVIEW_BY=claude" "有 @泳道代理 时按卡片代理（codex）选审查方 claude"
 
 # 校验 SKILL.md frontmatter
 [ -f "$PKG_DIR/SKILL.md" ] && grep -q '^name: swimming-lane-dev$' "$PKG_DIR/SKILL.md" && grep -q '^description:' "$PKG_DIR/SKILL.md" \
@@ -363,6 +371,111 @@ EOF
 # 验证 blockers() 不把已取消/已完成的卡计入阻塞数
 board_after=$(cd "$repo" && bash scripts/lane/lane-board.sh)
 assert_contains "$board_after" "| BE-01 | 后端 | 用户绑定 \\| 接口 | 已交接 |" "看板状态已同步为已交接"
+
+echo; echo "== 9. v3 分工（D1）与卡内分段（D8） =="
+v3="$TMP/v3app"
+init_repo "$v3"
+"$PKG_DIR/install.sh" "$v3" >/dev/null
+mk_card() {  # <卡号> <泳道> <可改> [代理] [依赖]
+  cat > "$v3/docs/任务卡/$1.md" <<EOF
+---
+卡号: $1
+标题: 测试 $1
+短名: workorder
+泳道: $2
+代理: ${4:-}
+状态: 就绪
+状态时间: 2026-12-12 07:00
+需求:
+依赖: ${5:-}
+可改: $3
+验收命令: echo ok
+测试库: 否
+估时: 1d
+---
+EOF
+}
+mk_card 256-CT 契约 "api/workorder.yaml"
+mk_card 256-BE 后端 "server/workorder/*"
+mk_card 256-FE 前端 "web/workorder/*" antigravity
+mk_card 256b-BE 后端 "server/workorder-fee/*"
+mk_card BE-03 后端 "server/legacy/*"
+git -C "$v3" add -A && git -C "$v3" commit -q -m "chore: v3 测试卡"
+lib_eval() { (cd "$v3" && bash -c ". scripts/lane/lib.sh; $1" 2>&1); }
+
+assert_eq "$(lib_eval 'cards_all | tr "\n" " "')" "256-BE 256-CT 256-FE 256b-BE BE-03 " "分段卡号与旧卡号都被识别为任务卡"
+assert_eq "$(lib_eval 'card_agent 256-BE')" "codex" "卡片未写代理时按 @泳道代理 取（后端 → codex）"
+assert_eq "$(lib_eval 'card_agent 256-FE')" "antigravity" "卡片「代理」覆盖泳道默认值"
+assert_eq "$(lib_eval 'card_agent 256-CT')" "claude" "契约段默认 claude"
+assert_eq "$(lib_eval 'review_agent_for codex')" "claude" "审查矩阵：codex 写 → claude 审"
+assert_eq "$(lib_eval 'review_agent_for claude')" "codex" "审查矩阵：claude 写 → codex 审"
+assert_eq "$(lib_eval 'review_agent_for antigravity')" "claude" "审查矩阵：antigravity 写 → claude 审"
+sed -i.bak 's/^@审查矩阵 .*/@审查矩阵    codex=codex/' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+r=$(lib_eval 'review_agent_for codex')
+case " claude antigravity gemini " in *" $r "*) ok "矩阵和默认审查代理都等于写代码的代理时，换成合法的异构代理（${r}）";; *) bad "防自审回退结果不合法：「${r}」";; esac
+git -C "$v3" checkout -q -- .lanes
+
+assert_eq "$(lib_eval 'card_ports BE-03')" "前端=6303 后端=8303" "旧卡号端口推导不变"
+assert_eq "$(lib_eval 'card_ports 256-BE')" "前端=30243 后端=50243" "分段卡号端口：基数 + (256×4)×10 + 开发线 BE=3"
+p_vals=$(lib_eval 'for c in 256-CT 256-BE 256-FE 256b-BE; do card_ports $c; done' | tr ' ' '\n' | sed -n 's/^[^=]*=//p')
+assert_eq "$(echo "$p_vals" | sort -u | grep -c .)" "8" "同一功能各段、拆卡 256b 的 8 个端口值互不相同（跨前后端也不重复）"
+assert_eq "$(lib_eval 'card_id_from_branch feat/256-BE-workorder')" "256-BE" "从分支名反查分段卡号"
+
+new_out=$(cd "$v3" && bash scripts/lane/lane-new.sh 256-BE 2>&1)
+assert_contains "$new_out" "用【codex】打开新会话" "lane-new 提示用卡片代理开会话"
+assert_contains "$new_out" "审查将交给 claude" "lane-new 提示审查方"
+assert_contains "$new_out" "feat/256-BE-workorder" "分段卡分支名"
+assert_eq "$(lane_v3=$(cd "$TMP/v3app-256-BE" && awk -F= '$1=="代理"{print $2}' .lane); echo "$lane_v3")" "codex" ".lane 记录代理"
+chk_out=$(cd "$TMP/v3app-256-BE" && bash scripts/lane/lane-check.sh 2>&1)
+assert_contains "$chk_out" "✅ 分支名 feat/256-BE-workorder" "lane-check 认可分段卡分支名"
+rev_out=$(cd "$v3" && bash scripts/lane/lane-review.sh feat/256-BE-workorder --engine print 2>&1)
+assert_contains "$rev_out" "建议审查代理：claude（避开开发代理：codex）" "lane-review 按卡片实际代理查审查矩阵"
+
+# 代理取值校验
+mk_card 257-BE 后端 "server/contract/*" Codex
+git -C "$v3" add -A && git -C "$v3" commit -q -m "chore: 非法代理用例"
+bad_agent=$(cd "$v3" && bash scripts/lane/lane-new.sh 257-BE --force 2>&1); rc=$?
+assert_contains "$bad_agent" "代理「Codex」不认识" "lane-new 拒绝不认识的代理取值"
+[ "$rc" -ne 0 ] && [ ! -d "$TMP/v3app-257-BE" ] && ok "非法代理即使 --force 也不开工（退出码非零、未建 worktree）" || bad "非法代理被放行（rc=${rc}）"
+# 端口冲突：老格式拆卡 BE-03b（前端 26303）与分段 157b-BE（前端 26303）同时在途
+mk_card 157b-BE 后端 "server/x157/*"
+mk_card BE-03b 后端 "server/y03/*"
+git -C "$v3" add -A && git -C "$v3" commit -q -m "chore: 冲突用例"
+(cd "$v3" && bash scripts/lane/lane-new.sh 157b-BE >/dev/null 2>&1)
+port_conf=$(cd "$v3" && bash scripts/lane/lane-new.sh BE-03b --force 2>&1); rc=$?
+assert_contains "$port_conf" "和在途卡 157b-BE 冲突" "两种卡号混用撞端口时 lane-new 报冲突"
+[ "$rc" -ne 0 ] && [ ! -d "$TMP/v3app-BE-03b" ] && ok "端口冲突即使 --force 也不开工（退出码非零、未建 worktree）" || bad "端口冲突被放行（rc=${rc}）"
+# 端口越界：后端段基数调到 50000，499-BE → 69963
+mk_card 499-BE 后端 "server/x499/*"
+git -C "$v3" add -A && git -C "$v3" commit -q -m "chore: 越界用例"
+sed -i.bak 's/^@段端口基数 .*/@段端口基数  前端=20000 后端=50000/' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+range_out=$(cd "$v3" && bash scripts/lane/lane-new.sh 499-BE 2>&1); rc=$?
+assert_contains "$range_out" "超出 1–65535" "端口越界被识别"
+[ "$rc" -ne 0 ] && [ ! -d "$TMP/v3app-499-BE" ] && ok "端口越界不开工" || bad "端口越界被放行（rc=${rc}）"
+git -C "$v3" checkout -q -- .lanes
+
+# lane-review：显式指定与写代码代理同名的引擎 → 拒绝
+self_rev=$(cd "$v3" && bash scripts/lane/lane-review.sh feat/256-BE-workorder --engine codex 2>&1); rc=$?
+assert_contains "$self_rev" "不能自己审自己" "显式 --engine 与写代码代理相同时拒绝"
+[ "$rc" -ne 0 ] && ok "自审请求退出码非零" || bad "自审请求退出码为 0"
+# lane-review：开工后卡片代理被改（codex → claude），按 .lane 记录发现不一致并停下
+sed -i.bak 's/^代理: *$/代理: claude/' "$v3/docs/任务卡/256-BE.md" && rm -f "$v3/docs/任务卡/256-BE.md.bak"
+drift=$(cd "$v3" && bash scripts/lane/lane-review.sh feat/256-BE-workorder --engine print 2>&1); rc=$?
+assert_contains "$drift" "开工时由 codex 写，当前配置却是 claude" "开工后代理被改时 lane-review 停下"
+[ "$rc" -ne 0 ] && ok "代理不一致时退出码非零" || bad "代理不一致时仍继续派审"
+git -C "$v3" checkout -q -- "docs/任务卡/256-BE.md"
+
+# 老项目 .lanes：旧 @卡号格式、无 @泳道代理 / @审查矩阵
+sed -i.bak -e 's/^@卡号格式 .*/@卡号格式    [A-Z]+-[0-9]+[a-z]?/' -e '/^@泳道代理/d' -e '/^@审查矩阵/d' -e '/^@段端口基数/d' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+old_fmt=$(cd "$v3" && bash scripts/lane/lane-new.sh 256-FE 2>&1)
+assert_contains "$old_fmt" "请把 .lanes 的 @卡号格式 改为" "旧 @卡号格式 下用分段卡号给出迁移提示"
+board_old=$(cd "$v3" && bash scripts/lane/lane-board.sh --check 2>&1); rc=$?
+assert_contains "$board_old" "256-FE：文件名不符合 @卡号格式" "旧 @卡号格式 下 lane-board --check 报出被忽略的分段卡"
+[ "$rc" -ne 0 ] && ok "有被忽略的卡时 --check 返回非零" || bad "--check 漏报被忽略的卡"
+assert_eq "$(lib_eval 'card_agent BE-03')" "claude" "老 .lanes 下代理落到 @默认开发代理"
+up_out=$("$PKG_DIR/install.sh" "$v3" --upgrade 2>&1)
+assert_contains "$up_out" "缺少 v3 配置： @泳道代理 @审查矩阵 @段端口基数 @卡号格式(分段)" "--upgrade 提示补 v3 配置"
+git -C "$v3" checkout -q -- .lanes
 
 echo
 echo "==============================="

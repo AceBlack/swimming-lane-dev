@@ -28,7 +28,7 @@ is_readonly_lane() { [ "$(rule "$1")" = "-" ]; }
 
 MAIN_BRANCH=$(cfg 主分支 main)
 REMOTE=$(cfg 远端 origin)
-CARD_RE=$(cfg 卡号格式 '[A-Z]+-[0-9]+[a-z]?')
+CARD_RE=$(cfg 卡号格式 '[A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+')
 CARD_DIR=$(cfg 任务卡目录 docs/任务卡)
 BOARD_FILE=$(cfg 看板文件 docs/看板.md)
 HANDOFF_DIR=$(cfg 交接目录 docs/交接记录)
@@ -86,9 +86,33 @@ card_suffix_idx() {
   if [ -n "$sfx" ]; then echo $(( $(printf '%d' "'$sfx") - 96 )); else echo 0; fi
 }
 card_line_idx() { local i; i=$(kv "$(cfg 开发线)" "${1%%-*}"); echo "${i:-0}"; }
+# 分段卡号：<功能号>[拆卡字母]-<段>，如 256-BE、256b-FE（D8 纵切卡 + 卡内分段）
+is_seg_id() { echo "$1" | grep -qE '^[0-9]+[a-z]?-[A-Z]+$'; }
+seg_feature() { echo "${1%%-*}"; }
+seg_name() { echo "${1#*-}"; }
+# seg_ports <分段卡号>：端口 = 段端口基数 + ((功能号 % 500) × 4 + 拆卡字母序号) × 10 + 段的开发线序号
+# 每个基数占 2 万个端口，默认 前端=20000 后端=40000，互不重叠
+seg_ports() {
+  local id="$1" f num sfx idx out="" pair port
+  f=$(seg_feature "$id"); num=$(echo "$f" | grep -oE '^[0-9]+'); num=$((10#$num))
+  sfx=$(echo "$f" | sed -nE 's/^[0-9]+([a-z])$/\1/p')
+  if [ -n "$sfx" ]; then sfx=$(( $(printf '%d' "'$sfx") - 96 )); else sfx=0; fi
+  idx=$(kv "$(cfg 开发线)" "$(seg_name "$id")")
+  [ -z "$idx" ] && echo "⚠️  段「$(seg_name "$id")」不在 @开发线 里，按序号 0 推端口，可能与同功能其他段重叠" >&2
+  idx=${idx:-0}
+  [ "$idx" -ge 10 ] && echo "⚠️  段「$(seg_name "$id")」的开发线序号 ≥10，端口会越到相邻功能号" >&2
+  [ "$num" -ge 500 ] && echo "⚠️  功能号 ≥500，端口与功能号 $((num % 500)) 重叠" >&2
+  [ "$sfx" -gt 3 ] && echo "⚠️  拆卡字母超过 c，端口可能与相邻功能号重叠" >&2
+  for pair in $(cfg 段端口基数 '前端=20000 后端=40000'); do
+    port=$(( ${pair#*=} + ((num % 500) * 4 + sfx) * 10 + idx ))
+    out="$out ${pair%%=*}=$port"
+  done
+  echo "${out# }"
+}
 # card_ports <卡号>：输出 "前端=6303 后端=8303"；拆卡后缀 a..e 加 10000..50000 偏移（BE-03a → 16303/18303）
 card_ports() {
   local id="$1" idx seq sfx out="" pair port
+  if is_seg_id "$id"; then seg_ports "$id"; return; fi
   idx=$(card_line_idx "$id"); seq=$(card_seq "$id"); sfx=$(card_suffix_idx "$id")
   [ "$seq" -ge 100 ] && echo "⚠️  卡序号 ≥100，端口可能和下一条开发线重叠" >&2
   for pair in $(cfg 端口基数 '前端=6000 后端=8000'); do
@@ -113,6 +137,28 @@ card_wt_path() {
   esac
 }
 lane_branch_type() { local t; t=$(kv "$(cfg 分支类型)" "$1"); echo "${t:-feat}"; }
+
+# ---------- 代理分工（D1） ----------
+# card_agent_set <卡号>：只取明确指定的代理（卡片「代理」→ .lanes「@泳道代理」按泳道取），都没写则为空
+card_agent_set() {
+  local a
+  a=$(card_field "$1" 代理)
+  [ -z "$a" ] && a=$(kv "$(cfg 泳道代理)" "$(card_field "$1" 泳道)")
+  echo "$a"
+}
+AGENTS_ALLOWED="claude codex antigravity gemini"
+# card_agent <卡号>：明确指定的代理 → 「@默认开发代理」
+card_agent() { local a; a=$(card_agent_set "$1"); echo "${a:-$(cfg 默认开发代理 claude)}"; }
+# review_agent_for <写代码的代理>：「@审查矩阵」→「@默认审查代理」；结果绝不等于写代码的代理
+review_agent_for() {
+  local dev="$1" r c
+  r=$(kv "$(cfg 审查矩阵)" "$dev")
+  [ -z "$r" ] || [ "$r" = "$dev" ] && r=$(cfg 默认审查代理 codex)
+  if [ "$r" = "$dev" ]; then
+    for c in codex claude gemini antigravity; do [ "$c" != "$dev" ] && { r="$c"; break; }; done
+  fi
+  echo "$r"
+}
 
 # 泳道 → 该读的规范文件
 lane_doc() {

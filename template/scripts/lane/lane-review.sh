@@ -4,12 +4,12 @@
 # 用法：
 #   lane-review.sh <PR号|分支名> [选项]
 # 选项：
-#   --engine <auto|codex|claude|gemini|print>  审查引擎（默认 auto：自动选与当前/开发不同的可用 CLI；无 CLI 时退化为 print）
+#   --engine <auto|codex|claude|gemini|print>  审查引擎（默认 auto：按 @审查矩阵 选与写代码代理不同的可用 CLI；无 CLI 时退化为 print）
 #   --model <模型名>                           传给 CLI 引擎的模型参数（可选）
 #   --post                                     若目标是 GitHub PR 号，自动把审查结论发到 PR 评论
 #   --prompt-only                              只输出纯提示词正文（便于通过 Agent HUD start_session 或其他 Agent 转发）
 # 环境变量：
-#   LANE_CURRENT_AGENT   当前调用方代理名（claude / codex / antigravity / gemini），auto 选型时会主动避开它
+#   LANE_CURRENT_AGENT   卡片和 @泳道代理 都没指定代理时，当作写代码的代理（claude / codex / antigravity / gemini）
 . "$(dirname "$0")/lib.sh"
 
 target=""; engine="auto"; model=""; post=0; prompt_only=0
@@ -79,11 +79,24 @@ $ctx_text
 $review_doc
 EOF
 
-# 3. 选择审查引擎（auto 模式下避开当前/默认开发代理，确保真正的跨模型审查）
+# 3. 选择审查引擎：写代码的代理 = 开发 worktree 的 .lane 记录（开工时定下）→ 卡片「代理」/ @泳道代理（D1）
+#    → LANE_CURRENT_AGENT / @默认开发代理（老项目回退）。开工记录与当前配置不一致时停下，交人判断。
+dev_agent=""
+if [ -n "$id" ] && card_exists "$id"; then
+  cur_agent=$(card_agent_set "$id")
+  dev_wt=$(card_field "$id" worktree)
+  rec_agent=""; [ -n "$dev_wt" ] && [ -f "$dev_wt/.lane" ] && rec_agent=$(lane_get 代理 "$dev_wt")
+  if [ -n "$rec_agent" ] && [ -n "$cur_agent" ] && [ "$rec_agent" != "$cur_agent" ]; then
+    die "卡片 $id 开工时由 $rec_agent 写，当前配置却是 ${cur_agent}，无法确定该避开谁：请把卡片「代理」改成实际写代码的代理后再审"
+  fi
+  dev_agent="${rec_agent:-$cur_agent}"
+fi
+[ -z "$dev_agent" ] && dev_agent="${LANE_CURRENT_AGENT:-$(cfg 默认开发代理 claude)}"
+review_pref=$(review_agent_for "$dev_agent")
 pick_engine() {
   local avoid pref cand
-  avoid="${LANE_CURRENT_AGENT:-$(cfg 默认开发代理 claude)}"
-  pref=$(cfg 默认审查代理 codex)
+  avoid="$dev_agent"
+  pref="$review_pref"
   for cand in "$pref" codex claude gemini; do
     [ -z "$cand" ] && continue
     [ "$cand" = "$avoid" ] && continue
@@ -100,6 +113,7 @@ pick_engine() {
 
 chosen="$engine"
 [ "$chosen" = auto ] && chosen=$(pick_engine)
+[ "$chosen" = "$dev_agent" ] && die "审查引擎 $chosen 就是写代码的代理，不能自己审自己；去掉 --engine 或换一个（建议 ${review_pref}）"
 
 if [ "$prompt_only" = 1 ]; then
   cat "$prompt_file"
@@ -107,10 +121,10 @@ if [ "$prompt_only" = 1 ]; then
 fi
 
 if [ "$chosen" = print ]; then
-  pref_hint=$(cfg 默认审查代理 codex)
+  pref_hint="$review_pref"
   echo
   echo "== 跨模型审查就绪（只读 worktree：${wt}）=="
-  echo "建议审查代理：${pref_hint}（避开开发代理：${LANE_CURRENT_AGENT:-$(cfg 默认开发代理 claude)}）"
+  echo "建议审查代理：${pref_hint}（避开开发代理：${dev_agent}）"
   echo "提示：若在 Antigravity / Claude Code 中接入了 Agent HUD MCP，可直接调用 start_session 派发给 ${pref_hint}；"
   echo "      或将下方提示词发往独立审查会话。获取纯提示词可用：scripts/lane/lane-review.sh $target --prompt-only"
   echo "----------------------------------------"

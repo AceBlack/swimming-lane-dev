@@ -122,7 +122,7 @@ END {
     if (!has(order, st[id])) { print "- ❌ " id "：未知状态「" st[id] "」"; bad++ }
     if (!has(ro, ln[id]) && pat[id] == "") { print "- ❌ " id "：没写【可改】"; bad++ }
     if (!has(ro, ln[id]) && sn[id] !~ /^[a-z0-9-]+$/) { print "- ❌ " id "：短名须为小写英文加连字符"; bad++ }
-    if (ln[id] != "总控" && rq[id] == "" && id !~ /^(ARC|OPS|FIX)-/) { print "- ⚠️  " id "：没有关联需求编号（无法追溯）" }
+    if (ln[id] != "总控" && rq[id] == "" && id !~ /^(ARC|OPS|FIX)-/ && id !~ /-(ARC|OPS|FIX)$/) { print "- ⚠️  " id "：没有关联需求编号（无法追溯）" }
     n = split(dep[id], a, " "); for (j = 1; j <= n; j++) if (!(a[j] in st)) { print "- ❌ " id "：依赖的 " a[j] " 没有任务卡"; bad++ }
     if (cyc[id]) { print "- ❌ " id "：依赖成环"; bad++ }
     if (st[id] != "未就绪" && st[id] != "取消" && st[id] != "阻塞") { n = split(dep[id], a, " ")
@@ -145,6 +145,21 @@ function gensub_safe(s) { gsub(/-/, "_", s); return s }
 
 bad=$(printf '%s\n' "$report" | sed -n 's/^BAD=//p')
 report=$(printf '%s\n' "$report" | grep -v '^BAD=')
+# 任务卡目录里文件名不符合 @卡号格式 的卡会被所有脚本忽略，这里显式报出来（常见于老 .lanes 用分段卡号 256-BE）
+ignored=$(ls "$MAIN_WT/$CARD_DIR" 2>/dev/null | grep '\.md$' | grep -v '^_' | sed 's/\.md$//' | grep -vE "^($CARD_RE)$")
+if [ -n "$ignored" ]; then
+  report=$(printf '%s\n' "$report" | grep -v '^- ✅ 无错误$')
+  for x in $ignored; do
+    if is_seg_id "$x"; then
+      report="$report
+- ❌ ${x}：文件名不符合 @卡号格式（${CARD_RE}），被所有脚本忽略。要用分段卡号，请把 .lanes 的 @卡号格式 改为 [A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+"
+    else
+      report="$report
+- ❌ ${x}：文件名不符合 @卡号格式（${CARD_RE}），被所有脚本忽略"
+    fi
+    bad=$(( ${bad:-0} + 1 ))
+  done
+fi
 stamp="> 由 \`scripts/lane/lane-board.sh --write\` 生成于 $(now_str)，不要手工改这一段；改卡片 front matter 后重新生成。"
 
 case "$mode" in
