@@ -44,6 +44,26 @@ else
   wt=$(card_wt_path "review-$slug")
 fi
 
+# 复用已有审查 worktree 前对齐到目标的最新提交（复审时 PR 可能已有新推送），有本地改动则拒绝
+if [ -d "$wt" ]; then
+  wst=$(git -C "$wt" status --porcelain 2>/dev/null) || die "读取审查 worktree $wt 状态失败"
+  [ -n "$wst" ] && die "审查 worktree $wt 有本地改动，审查副本必须干净"
+  tgt=""
+  if git remote | grep -qx "$REMOTE"; then
+    if [ -n "$pr" ]; then ref="pull/$pr/head"; else ref="$br"; fi
+    git fetch -q "$REMOTE" "$ref" 2>/dev/null || die "拉取审查目标 $REMOTE $ref 失败"
+    tgt=$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)
+  else
+    [ -n "$pr" ] && die "没有远端 ${REMOTE}，无法按 PR 号对齐审查副本"
+    tgt=$(git rev-parse -q --verify "$br" 2>/dev/null)
+  fi
+  [ -z "$tgt" ] && die "取不到审查目标 $target 的最新提交"
+  if [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$tgt" ]; then
+    git -C "$wt" checkout -q --detach "$tgt" || die "审查 worktree 切到最新提交失败"
+    echo "ℹ️  审查 worktree 已对齐到最新提交 $(echo "$tgt" | cut -c1-12)" >&2
+  fi
+  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$tgt" ] || die "审查 worktree 没有停在目标提交上"
+fi
 if [ ! -d "$wt" ]; then
   if [ "$prompt_only" = 1 ]; then
     "$(dirname "$0")/lane-new.sh" --review "$target" >/dev/null || die "创建审查 worktree 失败"
@@ -61,6 +81,7 @@ br=$(lane_get 分支 "$wt")
 ctx_text=$(cd "$wt" && bash "$wt/scripts/lane/lane-ctx.sh")
 review_doc=$(cat "$MAIN_WT/$FLOW_DIR/50-审查.md" 2>/dev/null || true)
 
+rev_sha=$(git -C "$wt" rev-parse --short=12 HEAD 2>/dev/null)
 prompt_file=$(mktemp)
 trap 'rm -f "$prompt_file"' EXIT
 
@@ -69,6 +90,7 @@ cat > "$prompt_file" <<EOF
 
 严格约束：
 - 工作目录（只读 worktree）：$wt
+- 审查的提交：${rev_sha}（结论第一行写明，如「审查提交 @${rev_sha}」；总控据此写卡片「审查结论」，自动合并只认这个提交）
 - 严禁修改、新建或提交任何仓库文件（不要改代码，不要修 bug，只输出审查结论）。
 - 只看三样输入：改动 diff、卡片关联的契约段落、下方卡片的验收标准与引用的需求原文。不要读开发对话或整份交接记录。
 
@@ -125,6 +147,7 @@ if [ "$chosen" = print ]; then
   echo
   echo "== 跨模型审查就绪（只读 worktree：${wt}）=="
   echo "建议审查代理：${pref_hint}（避开开发代理：${dev_agent}）"
+  echo "审查的提交：${rev_sha}（审完写卡片：审查结论=${pref_hint} 🔴<n> 🟡<n> @${rev_sha}）"
   echo "提示：若在 Antigravity / Claude Code 中接入了 Agent HUD MCP，可直接调用 start_session 派发给 ${pref_hint}；"
   echo "      或将下方提示词发往独立审查会话。获取纯提示词可用：scripts/lane/lane-review.sh $target --prompt-only"
   echo "----------------------------------------"

@@ -171,7 +171,7 @@ done
 hard=0
 hard_err() { echo "❌ $*"; hard=$((hard+1)); }
 agent=$(card_agent "$id")
-in_list "$agent" "$AGENTS_ALLOWED" || hard_err "代理「${agent}」不认识，只能是：${AGENTS_ALLOWED}（区分大小写）"
+agent_valid "$agent" || hard_err "代理「${agent}」不认识，只能是：${AGENTS_ALLOWED}（区分大小写）"
 myports=$(card_ports "$id" 2>/dev/null)
 seen=" "
 for mp in $myports; do
@@ -235,10 +235,11 @@ fi
 title=$(card_field "$id" 标题)
 echo
 echo "下一步：在 $wt 用【${agent}】打开新会话（审查将交给 $(review_agent_for "$agent")）"
+echo "  桌面端：在 $agent 桌面端新建会话，工作目录选 ${wt}（不要让应用再另建 worktree）"
+echo "  总控派发：Agent HUD start_session(client=${agent}, folder=${wt}, text=\"开工\")"
 echo "  会话标题：[$lane] $id $title"
 echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
 case "$agent" in
-  claude) echo "  CLI：cd '$wt' && claude '开工'";;
-  codex)  echo "  CLI：cd '$wt' && codex '开工'";;
-  *)      echo "  客户端：${agent}（可经 Agent HUD start_session 派发到该目录）";;
+  claude) echo "  命令行（可选）：cd '$wt' && claude '开工'";;
+  codex)  echo "  命令行（可选）：cd '$wt' && codex '开工'";;
 esac

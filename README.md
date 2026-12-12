@@ -102,6 +102,7 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 | `scripts/lane/lane-check.sh [--staged]` | 会话 / 钩子 / CI | 泳道隔离、敏感文件、只增迁移与交接归属检查 |
 | `scripts/lane/lane-review.sh <PR\|分支>` | 总控 / Skill | 跨模型只读审查派发器（支持 `--engine auto\|codex\|claude\|gemini\|print`、`--prompt-only`、`--post`） |
 | `scripts/lane/lane-status.sh <卡号> <状态>` | 总控 | 更新任务卡状态与字段 |
+| `scripts/lane/lane-merge.sh <卡号>` | 总控 | 低风险卡自动合并：硬条件全满足才合并，`@自动合并` 控制 off / dry-run / on |
 | `scripts/lane/lane-done.sh <卡号>` | 总控 | PR 合并后清理开发/审查/验收 worktree、分支与测试库，解锁下游卡 |
 
 ---

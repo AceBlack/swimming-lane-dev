@@ -24,6 +24,22 @@ done
 card_exists "$id" || die "没有任务卡 $id"
 git remote | grep -qx "$REMOTE" && git fetch -q --prune "$REMOTE" 2>/dev/null
 
+# 这张卡有自动合并待确认记录时，必须按记录里的确切 PR 核验，不能凭分支名判断（同一分支可能合过别的 PR）
+pf=$(merge_pending_file); ppr=""
+if [ -e "$pf" ]; then
+  { [ -f "$pf" ] && [ -r "$pf" ]; } || die "无法读取待确认记录 ${pf}，不收尾"
+  ppr=$(awk -v c="$id" '$2 == c { p = $1 } END { print p }' "$pf")
+fi
+if [ -n "$ppr" ]; then
+  has_gh || die "$id 有待确认的自动合并 PR #${ppr}，没有 gh 无法核验，不收尾"
+  pst=$(gh pr view "$ppr" --json state --jq .state 2>/dev/null) || die "查询待确认 PR #$ppr 失败，不收尾"
+  if [ "$cancel" = 1 ]; then
+    [ "$pst" = CLOSED ] || die "待确认 PR #$ppr 状态是「${pst}」，要先关闭（或撤出合并队列）才能取消；记录和工作区都保留"
+  else
+    [ "$pst" = MERGED ] || die "待确认 PR #$ppr 状态是「${pst}」，还没确认合并；记录和工作区都保留"
+  fi
+fi
+
 br=$(card_field "$id" 分支); wt=$(card_field "$id" worktree)
 [ -z "$wt" ] && wt=$(card_wt_path "$id")
 
@@ -102,6 +118,11 @@ if [ "$merged" = 1 ]; then
   [ "$ff_ok" = 0 ] && [ "$st" = 已交接 ] && info "交接记录已在 $BASE_REF 上；请尽快 git pull --rebase 同步本地主目录"
 else
   "$(dirname "$0")/lane-status.sh" "$id" 取消 ${commit_flag:+"$commit_flag"}
+fi
+
+# 清掉这张卡的自动合并待确认记录（人确认后收尾即解除暂停）
+if [ -s "$pf" ] && awk -v c="$id" '$2 == c' "$pf" | grep -q .; then
+  awk -v c="$id" '$2 != c' "$pf" > "$pf.tmp" && mv "$pf.tmp" "$pf" && echo "✅ 已清除 $id 的自动合并待确认记录"
 fi
 
 # 6. 解锁的卡

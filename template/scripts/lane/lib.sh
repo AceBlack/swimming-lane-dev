@@ -147,6 +147,8 @@ card_agent_set() {
   echo "$a"
 }
 AGENTS_ALLOWED="claude codex antigravity gemini"
+# agent_valid <值>：恰好是一个合法代理名
+agent_valid() { local a; for a in $AGENTS_ALLOWED; do [ "$1" = "$a" ] && return 0; done; return 1; }
 # card_agent <卡号>：明确指定的代理 → 「@默认开发代理」
 card_agent() { local a; a=$(card_agent_set "$1"); echo "${a:-$(cfg 默认开发代理 claude)}"; }
 # review_agent_for <写代码的代理>：「@审查矩阵」→「@默认审查代理」；结果绝不等于写代码的代理
@@ -174,6 +176,10 @@ lane_doc() {
 }
 
 # ---------- .lane（每个 worktree 根目录一份，不进 git） ----------
+# lane_key_count <键> [目录]：.lane 里该键出现几行（关键字段要求恰好一行，防止多行只读到第一行）
+lane_key_count() { local f="${2:-$ROOT}/.lane"; [ -f "$f" ] || { echo 0; return; }; awk -F= -v k="$1" '$1 == k { n++ } END { print n + 0 }' "$f"; }
+# 自动合并的待确认记录：已提交合并但未确认完成的 PR（每行「<PR> <卡号>」）；有记录时暂停一切自动合并
+merge_pending_file() { echo "$(git rev-parse --git-common-dir)/lane-merge-pending"; }
 lane_get() { [ -f "${2:-$ROOT}/.lane" ] && awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "${2:-$ROOT}/.lane"; }
 
 # 可改模式的"字面前缀"与"字面后缀"，用来判断两条通配模式是否可能重叠（兼顾前缀与后缀，避免 *.md 与 *.ts 误判）

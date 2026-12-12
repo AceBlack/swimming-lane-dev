@@ -160,6 +160,25 @@ if [ -n "$ignored" ]; then
     bad=$(( ${bad:-0} + 1 ))
   done
 fi
+# 功能汇总：分段卡号（256-BE）按功能号聚合各段状态，规划和晨报按功能看
+feat_rows=$(for c in $(cards_all); do
+  is_seg_id "$c" || continue
+  printf '%s\t%s\t%s\n' "$(seg_feature "$c")" "$(seg_name "$c")" "$(card_field "$c" 状态)"
+done | sort -t "$(printf '\t')" -k1,1 -k2,2 | awk -F '\t' -v done_st=" $DONE_STATUSES " '
+  function flush() { if (f != "") printf "| %s | %s | %d/%d |\n", f, segs, d, n }
+  $1 != f { flush(); f = $1; segs = ""; d = 0; n = 0 }
+  { segs = segs (segs == "" ? "" : " · ") $2 " " $3
+    if ($3 != "取消") { n++; if (index(done_st, " " $3 " ")) d++ } }
+  END { flush() }')
+if [ -n "$feat_rows" ]; then
+  feat_sec="## 功能汇总（分段卡）
+
+| 功能 | 各段状态 | 已合并 / 段数 |
+|---|---|---|
+$feat_rows
+"
+  report=$( { printf '%s\n' "$report" | sed '/^## 检查/,$d'; printf '%s\n' "$feat_sec"; printf '%s\n' "$report" | sed -n '/^## 检查/,$p'; } )
+fi
 stamp="> 由 \`scripts/lane/lane-board.sh --write\` 生成于 $(now_str)，不要手工改这一段；改卡片 front matter 后重新生成。"
 
 case "$mode" in

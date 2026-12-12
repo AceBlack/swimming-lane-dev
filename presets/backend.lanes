@@ -46,4 +46,8 @@
 @泳道代理    需求=claude 架构=claude 契约=claude 后端=codex 测试=codex 运维=codex 文档=claude   # 写代码的代理；卡片「代理:」可覆盖；有设计稿可拆 UI 泳道并设 UI=antigravity
 @审查矩阵    claude=codex codex=claude antigravity=claude gemini=claude   # 写代码的代理 → 审查代理，谁写都不审自己
 @段端口基数  前端=20000 后端=40000   # 分段卡号（256-BE）的端口：基数 + ((功能号 % 500) × 4 + 拆卡字母) × 10 + 段的开发线序号
-@自动审查提示 G0 G1 G2 G4
+@自动审查提示 G0 G1 G4                # 到这些门禁停下来问人是否派异构审查（G2 已由 @自动派发 接管）
+@自动派发    G2                      # 到这些门禁直接派异构审查、不再询问（D3 授权包）
+@自动合并    dry-run                 # off | dry-run（只报告"本来会合并"，不动手）| on（D4 低风险自动合并，建议 dry-run 跑一周再开）
+@自动合并上限 行数=400 每日=5         # 单个 PR 改动行数（增 + 删）上限；每天最多自动合并几个
+@高风险路径  api/* deploy/* .github/* .lanes */pom.xml package.json package-lock.json pnpm-lock.yaml   # 改到这些的 PR 一律人工合并；!只增 路径自动算在内

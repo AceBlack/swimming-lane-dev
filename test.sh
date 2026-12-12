@@ -14,11 +14,11 @@ assert_eq() {
   else bad "$3（期望：$2，实际：$1）"; fi
 }
 assert_contains() {
-  if printf '%s' "$1" | grep -qF "$2"; then ok "$3"
+  if printf '%s' "$1" | grep -qF -- "$2"; then ok "$3"
   else bad "$3（未找到：$2）"; fi
 }
 assert_not_contains() {
-  if ! printf '%s' "$1" | grep -qF "$2"; then ok "$3"
+  if ! printf '%s' "$1" | grep -qF -- "$2"; then ok "$3"
   else bad "$3（不应包含：$2）"; fi
 }
 
@@ -424,6 +424,7 @@ assert_eq "$(lib_eval 'card_id_from_branch feat/256-BE-workorder')" "256-BE" "�
 new_out=$(cd "$v3" && bash scripts/lane/lane-new.sh 256-BE 2>&1)
 assert_contains "$new_out" "用【codex】打开新会话" "lane-new 提示用卡片代理开会话"
 assert_contains "$new_out" "审查将交给 claude" "lane-new 提示审查方"
+assert_contains "$new_out" "桌面端：在 codex 桌面端新建会话" "lane-new 以桌面端开会话为主提示"
 assert_contains "$new_out" "feat/256-BE-workorder" "分段卡分支名"
 assert_eq "$(lane_v3=$(cd "$TMP/v3app-256-BE" && awk -F= '$1=="代理"{print $2}' .lane); echo "$lane_v3")" "codex" ".lane 记录代理"
 chk_out=$(cd "$TMP/v3app-256-BE" && bash scripts/lane/lane-check.sh 2>&1)
@@ -476,6 +477,176 @@ assert_eq "$(lib_eval 'card_agent BE-03')" "claude" "老 .lanes 下代理落到 
 up_out=$("$PKG_DIR/install.sh" "$v3" --upgrade 2>&1)
 assert_contains "$up_out" "缺少 v3 配置： @泳道代理 @审查矩阵 @段端口基数 @卡号格式(分段)" "--upgrade 提示补 v3 配置"
 git -C "$v3" checkout -q -- .lanes
+
+echo; echo "== 10. lane-merge.sh 低风险自动合并（D4，真实远端 + 假 gh） =="
+# 给 v3 仓库配一个裸远端；在 256-BE 的 worktree 提交一次改动，作为 PR #7 的 head
+bare3="$TMP/v3-origin.git"; git init -q --bare -b main "$bare3"
+git -C "$v3" remote add origin "$bare3"
+git -C "$v3" push -q origin main
+wt256="$TMP/v3app-256-BE"
+mkdir -p "$wt256/server/workorder" && echo "class WorkOrder {}" > "$wt256/server/workorder/WorkOrder.java"
+WEIRD=$(printf 'server/workorder/we"ird\tname.java'); echo x > "$wt256/$WEIRD"   # 含双引号和制表符，git 默认会加引号
+git -C "$wt256" add -A && git -C "$wt256" commit -q -m "feat(server): 256-BE 工单" --no-verify
+git -C "$wt256" push -q origin HEAD:feat/256-BE-workorder HEAD:refs/pull/7/head
+HEAD7=$(git -C "$wt256" rev-parse HEAD); SHA7=$(echo "$HEAD7" | cut -c1-12)
+fake_gh="$TMP/fake-gh"; mkdir -p "$fake_gh"
+cat > "$fake_gh/gh" <<'EOF'
+#!/usr/bin/env bash
+# 假 gh：PR 字段从 FAKE_* 环境变量取；merge 调用记到 FAKE_LOG
+case "$1 $2" in
+  "repo view") exit 0;;
+  "pr list") exit 0;;
+  "pr checks") exit "${FAKE_CHECKS:-0}";;
+  "pr merge") echo "$*" >> "$FAKE_LOG"; exit "${FAKE_MERGE_RC:-0}";;
+  "pr view")
+    [ -n "${FAKE_VIEW_FAIL:-}" ] && exit 1
+    if [ "$5" = state ]; then echo "${FAKE_POST:-MERGED}"; exit "${FAKE_POST_RC:-0}"; fi
+    printf '%s\037' "${FAKE_NUM:-7}" "${FAKE_STATE:-OPEN}" "${FAKE_DRAFT-false}" "${FAKE_ADD:-10}" "${FAKE_DEL:-5}" \
+      "${FAKE_FILES_N:-2}" "${FAKE_MSS:-CLEAN}" "${FAKE_HEADREF:-feat/256-BE-workorder}" "${FAKE_BASE:-main}" \
+      "${FAKE_HEAD}" "${FAKE_LABELS:-}"
+    printf '%s\n' "feat(server): 256-BE 工单";;
+esac
+EOF
+chmod +x "$fake_gh/gh"
+export FAKE_LOG="$TMP/gh-merge.log" FAKE_HEAD="$HEAD7"; : > "$FAKE_LOG"
+card_set() { (cd "$v3" && bash scripts/lane/lane-status.sh 256-BE "${ST:-待合并}" PR=#7 需验收=否 风险=低 "审查结论=claude 🔴0 🟡1 @$SHA7" "$@" >/dev/null); }
+merge_run() { (cd "$v3" && env PATH="$fake_gh:$PATH" "$@" bash scripts/lane/lane-merge.sh 256-BE 2>&1); }
+merges() { grep -c . "$FAKE_LOG"; }
+expect_block() {  # <说明> <期望输出片段> [环境变量…]：必须退出码 1、带原因、且没有调用合并
+  local desc="$1" want="$2"; shift 2
+  local before o r; before=$(merges); o=$(merge_run "$@"); r=$?
+  if [ "$r" -eq 1 ] && printf '%s' "$o" | grep -qF -- "$want" && [ "$(merges)" = "$before" ]; then ok "拦下：$desc"
+  else bad "未拦下：${desc}（rc=${r}）"; [ -n "${LANE_TEST_DEBUG:-}" ] && printf '%s\n' "$o"; fi
+}
+card_set
+out=$(merge_run); rc=$?
+[ -n "${LANE_TEST_DEBUG:-}" ] && printf '%s\n' "$out"
+assert_contains "$out" "本来会自动合并" "全部条件满足时 dry-run 报告本来会合并"
+[ "$rc" -eq 0 ] && [ "$(merges)" = 0 ] && ok "dry-run 不调用合并" || bad "dry-run 行为不对（rc=${rc}）"
+# —— PR 侧：每次只破坏一条
+expect_block "PR 已关闭" "PR 状态是「CLOSED」" FAKE_STATE=CLOSED
+expect_block "草稿 PR" "草稿状态是「true」" FAKE_DRAFT=true
+expect_block "草稿字段查不到" "不是明确的 false" FAKE_DRAFT=
+expect_block "BREAKING 标签" "BREAKING 标签" FAKE_LABELS=feature,BREAKING
+expect_block "改动超行数" "超过上限 400" FAKE_ADD=380 FAKE_DEL=30
+expect_block "删除行数取值异常" "改动行数取值异常" FAKE_DEL=null
+expect_block "落后主分支" "不是 CLEAN" FAKE_MSS=BEHIND
+expect_block "检查未过" "检查未全部通过" FAKE_CHECKS=1
+expect_block "gh 查询失败" "查询 PR #7 失败" FAKE_VIEW_FAIL=1
+expect_block "PR 号对不上" "与卡片 #7 不一致" FAKE_NUM=8
+expect_block "来源分支不是卡片分支" "与卡片分支「feat/256-BE-workorder」不一致" FAKE_HEADREF=feat/other
+expect_block "目标分支不是主分支" "不是 main" FAKE_BASE=release
+expect_block "文件数与 GitHub 不一致" "与 GitHub 的「3」不一致" FAKE_FILES_N=3
+expect_block "gh 与本地 head 不一致" "取不到 PR #7 的 head 提交" FAKE_HEAD=0123456789abcdef0123456789abcdef01234567
+sed -i.bak 's#^@高风险路径 .*#@高风险路径  server/workorder/we*#' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+expect_block "改到高风险路径（文件名含引号和制表符）" "改到高风险路径 / 只增路径：$WEIRD"
+git -C "$v3" checkout -q -- .lanes
+sed -i.bak 's#^!只增 .*#!只增      server/workorder/*#' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+expect_block "改到只增目录" "只增路径：server/workorder/WorkOrder.java"
+git -C "$v3" checkout -q -- .lanes
+# —— 卡片侧
+card_set "PR=#1 #2"; expect_block "PR 字段含多个号" "不是单个 PR 号"
+ST=开发中 card_set; expect_block "状态不是待合并" "状态是「开发中」"
+card_set 风险=高; expect_block "风险高" "只有「低」能自动合并"
+card_set 风险=; expect_block "风险空按高" "空（按高）"
+card_set 需验收=; expect_block "需验收为空" "只有明确写「否」"
+card_set 需验收=是; expect_block "需验收为是" "只有明确写「否」"
+card_set "审查结论=claude 🔴0 🟡1 @0123456789ab"; expect_block "审查后又推送（审查的不是当前 head）" "不是审查过的提交 0123456789ab"
+card_set "审查结论=codex 🔴0 🟡0 @$SHA7"; expect_block "自审（开工记录是 codex）" "属于自审"
+card_set "worktree=$TMP/v3app-157b-BE"; expect_block "worktree 指向别的卡" "属于卡「157b-BE」"
+card_set "worktree=$wt256"
+card_set "审查结论=claude 🔴1 🟡0 @$SHA7"; expect_block "还有必须修复" "还有 🔴 1 条"
+card_set "审查结论=claude 🔴1 🔴0 @$SHA7"; expect_block "结论重复计数" "格式不对"
+card_set "审查结论=claude 🔴0 🟡1"; expect_block "结论没带审查提交" "格式不对"
+card_set "审查结论="; expect_block "没有审查结论" "格式不对"
+card_set 依赖=256-CT
+(cd "$v3" && bash scripts/lane/lane-status.sh 256-CT 取消 >/dev/null)
+expect_block "前置卡被取消" "前置卡 256-CT 状态「取消」"
+(cd "$v3" && bash scripts/lane/lane-status.sh 256-CT 已合并 >/dev/null)
+card_set 依赖=
+cp "$wt256/.lane" "$TMP/lane.orig"   # 原始开工记录（代理=codex），每个用例后原样恢复
+card_set
+grep -v '^代理=' "$TMP/lane.orig" > "$wt256/.lane"
+expect_block "开工记录缺代理" "必须各恰好一行"
+cp "$TMP/lane.orig" "$wt256/.lane"; echo "代理=claude" >> "$wt256/.lane"
+expect_block "开工记录有两行代理（首行 codex、次行 claude）" "必须各恰好一行"
+sed 's/^代理=.*/代理=claude codex/' "$TMP/lane.orig" > "$wt256/.lane"
+expect_block "开工记录代理是多个值" "不是单个合法代理"
+cp "$TMP/lane.orig" "$wt256/.lane"
+assert_eq "$(grep -c '^代理=' "$wt256/.lane")" "1" "开工记录已原样恢复（一行代理）"
+# —— 当日限额：真实计数（主干上已有 1 次 [自动合并]）
+card_set
+git -C "$v3" commit -q --allow-empty -m "chore: 某卡 (#5) [自动合并]" --no-verify && git -C "$v3" push -q origin main
+sed -i.bak 's/^@自动合并上限 .*/@自动合并上限 行数=400 每日=1/' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+expect_block "当日限额用完（真实计数 1）" "今日已自动合并 1 个，达到上限 1"
+git -C "$v3" checkout -q -- .lanes
+sed -i.bak 's/^@自动合并 .*/@自动合并    off/' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+expect_block "总开关 off" "@自动合并 为 off"
+git -C "$v3" checkout -q -- .lanes
+# —— on 模式
+sed -i.bak 's/^@自动合并 .*/@自动合并    on/' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
+git -C "$v3" commit -q -m "chore: 打开自动合并" --no-verify -- .lanes
+card_set
+st256() { cd "$v3" && bash -c '. scripts/lane/lib.sh; card_field 256-BE 状态'; }
+pend="$(git -C "$v3" rev-parse --git-common-dir)"; case "$pend" in /*) ;; *) pend="$v3/$pend";; esac; pend="$pend/lane-merge-pending"
+o=$(merge_run FAKE_MERGE_RC=1); r=$?
+[ "$r" -eq 2 ] && [ "$(merges)" = 1 ] && [ "$(st256)" = 待合并 ] && [ -d "$wt256" ] \
+  && ok "合并失败：确实调用了一次合并、退出码 2、卡片仍待合并、worktree 保留" || bad "合并失败场景不对（rc=${r}，调用 $(merges) 次）"
+: > "$FAKE_LOG"
+o=$(merge_run FAKE_POST=OPEN); r=$?
+[ "$r" -eq 4 ] && [ "$(merges)" = 1 ] && [ "$(st256)" = 待合并 ] && [ -d "$wt256" ] \
+  && ok "只入队未确认合并时退出码 4、不收尾" || bad "入队场景处理不对（rc=${r}）"
+grep -qx "7 256-BE" "$pend" 2>/dev/null && ok "入队的 PR 记入待确认" || bad "没有记录待确认合并"
+: > "$FAKE_LOG"
+expect_block "有未确认完成的合并时暂停（同卡）" "有未确认完成的自动合并（7 256-BE）"
+# 旧 PR 已合并、待确认的 #7 仍 OPEN：收尾必须按 #7 核验，不能误删 worktree、不能解除暂停
+o=$(cd "$v3" && env PATH="$fake_gh:$PATH" FAKE_POST=OPEN bash scripts/lane/lane-done.sh 256-BE --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ -d "$wt256" ] && grep -qx "7 256-BE" "$pend" && printf '%s' "$o" | grep -qF "PR #7 状态是「OPEN」" \
+  && ok "待确认 PR 仍 OPEN 时 lane-done 拒绝收尾，保留记录和 worktree" || bad "lane-done 在待确认 PR 未合并时收尾了（rc=${r}）"
+o=$(cd "$v3" && env PATH="$fake_gh:$PATH" FAKE_POST=OPEN bash scripts/lane/lane-done.sh 256-BE --cancel 2>&1); r=$?
+[ "$r" -ne 0 ] && [ -d "$wt256" ] && grep -qx "7 256-BE" "$pend" \
+  && ok "待确认 PR 未关闭时 --cancel 也拒绝，保留记录和 worktree" || bad "--cancel 在 PR 未关闭时清理了（rc=${r}）"
+echo "8 157b-BE" > "$pend"
+: > "$FAKE_LOG"
+expect_block "别的卡有未确认合并时也暂停（跨卡）" "有未确认完成的自动合并（8 157b-BE）"
+rm -f "$pend"
+o=$(merge_run FAKE_POST_RC=1); r=$?
+[ "$r" -eq 4 ] && [ "$(st256)" = 待合并 ] && [ -d "$wt256" ] && grep -qx "7 256-BE" "$pend" \
+  && ok "合并后复查返回码非零：退出码 4、不收尾、记入待确认" || bad "复查失败处理不对（rc=${r}）"
+rm -f "$pend"; mkdir "$pend"
+: > "$FAKE_LOG"
+expect_block "待确认记录是目录时暂停" "无法读取待确认记录"
+rmdir "$pend"
+echo "8 157b-BE" > "$pend"; chmod 000 "$pend"
+if [ -r "$pend" ]; then ok "（当前用户可读所有文件，跳过不可读用例）"
+else expect_block "待确认记录是不可读的普通文件时暂停" "无法读取待确认记录"; fi
+chmod 644 "$pend"; rm -f "$pend"
+# lane-review 复用旧审查 worktree 时对齐到最新提交
+rv=$(cd "$v3" && bash scripts/lane/lane-review.sh feat/256-BE-workorder --engine print 2>&1)
+assert_contains "$rv" "审查的提交：$SHA7" "复审复用审查 worktree 时对齐到分支最新提交"
+touch "$TMP/v3app-review-256-BE/脏文件.txt"
+rv=$(cd "$v3" && bash scripts/lane/lane-review.sh feat/256-BE-workorder --engine print 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$rv" | grep -qF "有本地改动" && ok "审查副本有本地改动时拒绝复用" || bad "脏审查副本仍被复用（rc=${r}）"
+rm -f "$TMP/v3app-review-256-BE/脏文件.txt"
+: > "$FAKE_LOG"
+out=$(merge_run); rc=$?
+assert_eq "$rc" "0" "自动合并成功退出码 0"
+assert_contains "$out" "已自动合并 PR #7" "on 模式满足条件时自动合并"
+assert_eq "$(merges)" "1" "只调用一次合并"
+log=$(cat "$FAKE_LOG")
+assert_contains "$log" "--squash" "合并方式为 squash"
+assert_contains "$log" "--match-head-commit $HEAD7" "合并绑定审查过的 head 提交"
+assert_contains "$log" "[自动合并]" "合并标题带 [自动合并] 标记"
+assert_eq "$(cd "$v3" && bash -c '. scripts/lane/lib.sh; card_field 256-BE 状态')" "已合并" "合并后收尾，卡片改为已合并"
+[ ! -d "$wt256" ] && ok "合并后清理开发 worktree" || bad "合并后 worktree 仍在"
+printf '9 157b-BE\n8 258-BE\n' > "$pend"
+(cd "$v3" && env PATH="$fake_gh:$PATH" FAKE_POST=CLOSED bash scripts/lane/lane-done.sh 157b-BE --cancel >/dev/null 2>&1)
+! grep -q "157b-BE" "$pend" && grep -qx "8 258-BE" "$pend" \
+  && ok "lane-done 只清除本卡的待确认记录，保留其他卡" || bad "待确认记录清除不对：$(tr '\n' ' ' < "$pend")"
+rm -f "$pend"
+board_feat=$(cd "$v3" && bash scripts/lane/lane-board.sh 2>&1)
+assert_contains "$board_feat" "| 256 | BE 已合并 · CT 已合并 · FE 就绪 | 2/3 |" "看板按功能号汇总各段状态"
+assert_contains "$board_feat" "| 256b | BE 就绪 | 0/1 |" "拆卡 256b 单独汇总"
 
 echo
 echo "==============================="
