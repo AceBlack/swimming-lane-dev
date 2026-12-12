@@ -484,6 +484,7 @@ bare3="$TMP/v3-origin.git"; git init -q --bare -b main "$bare3"
 git -C "$v3" remote add origin "$bare3"
 git -C "$v3" push -q origin main
 wt256="$TMP/v3app-256-BE"
+sed -i.bak 's/^风险=.*/风险=低/' "$wt256/.lane" && rm -f "$wt256/.lane.bak"   # 模拟开工时就是低风险（开工记录固化）
 mkdir -p "$wt256/server/workorder" && echo "class WorkOrder {}" > "$wt256/server/workorder/WorkOrder.java"
 WEIRD=$(printf 'server/workorder/we"ird\tname.java'); echo x > "$wt256/$WEIRD"   # 含双引号和制表符，git 默认会加引号
 git -C "$wt256" add -A && git -C "$wt256" commit -q -m "feat(server): 256-BE 工单" --no-verify
@@ -574,6 +575,28 @@ sed 's/^代理=.*/代理=claude codex/' "$TMP/lane.orig" > "$wt256/.lane"
 expect_block "开工记录代理是多个值" "不是单个合法代理"
 cp "$TMP/lane.orig" "$wt256/.lane"
 assert_eq "$(grep -c '^代理=' "$wt256/.lane")" "1" "开工记录已原样恢复（一行代理）"
+# —— 流程分档（在全绿基线上只改流程）
+card_set 流程=轻 "审查结论="
+expect_block "开工是标准流程、事后改成轻" "流程与开工记录不一致"
+sed -i.bak 's/^流程=.*/流程=轻/' "$wt256/.lane" && rm -f "$wt256/.lane.bak"
+out=$(merge_run); rc=$?
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qF "流程「轻」：免异构审查" && printf '%s' "$out" | grep -qF "本来会自动合并" && [ "$(merges)" = 0 ] \
+  && ok "开工即轻量 + 低风险：免审、满足条件、dry-run 不合并" || bad "轻量流程放行不对（rc=${rc}）"
+card_set 流程=轻 风险=高 "审查结论="
+expect_block "轻量但事后把风险改高" "风险与开工记录不一致"
+sed -i.bak 's/^流程=.*/流程=严/' "$wt256/.lane" && rm -f "$wt256/.lane.bak"
+card_set 流程=严
+expect_block "严格流程（开工即严）" "永不自动合并"
+sed -i.bak 's/^流程=.*/流程=标准/' "$wt256/.lane" && rm -f "$wt256/.lane.bak"
+card_set 流程=标准
+cp "$wt256/.lane" "$TMP/lane.flow"
+sed -e 's/^流程=.*/流程=严/' -e '/^风险=/d' "$TMP/lane.flow" > "$wt256/.lane"
+expect_block "开工记录是严、风险行缺失（卡片已改标准 + 低风险 + 审查通过）" "开工记录的流程是「严」"
+sed '/^风险=/d' "$TMP/lane.flow" > "$wt256/.lane"
+expect_block "开工记录缺风险行" "残缺或重复（流程 1 行、风险 0 行）"
+cp "$TMP/lane.flow" "$wt256/.lane"; echo "流程=轻" >> "$wt256/.lane"
+expect_block "开工记录流程行重复" "残缺或重复（流程 2 行、风险 1 行）"
+cp "$TMP/lane.flow" "$wt256/.lane"
 # —— 当日限额：真实计数（主干上已有 1 次 [自动合并]）
 card_set
 git -C "$v3" commit -q --allow-empty -m "chore: 某卡 (#5) [自动合并]" --no-verify && git -C "$v3" push -q origin main
@@ -639,6 +662,7 @@ assert_contains "$log" "--match-head-commit $HEAD7" "合并绑定审查过的 he
 assert_contains "$log" "[自动合并]" "合并标题带 [自动合并] 标记"
 assert_eq "$(cd "$v3" && bash -c '. scripts/lane/lib.sh; card_field 256-BE 状态')" "已合并" "合并后收尾，卡片改为已合并"
 [ ! -d "$wt256" ] && ok "合并后清理开发 worktree" || bad "合并后 worktree 仍在"
+assert_eq "$(cd "$v3" && bash -c '. scripts/lane/lib.sh; echo "$(card_field 256-BE 开工代理)/$(card_field 256-BE 开工流程)"')" "codex/标准" "收尾时把开工代理 / 开工流程固化进卡片（成本按实际值分组）"
 printf '9 157b-BE\n8 258-BE\n' > "$pend"
 (cd "$v3" && env PATH="$fake_gh:$PATH" FAKE_POST=CLOSED bash scripts/lane/lane-done.sh 157b-BE --cancel >/dev/null 2>&1)
 ! grep -q "157b-BE" "$pend" && grep -qx "8 258-BE" "$pend" \
@@ -694,7 +718,7 @@ assert_contains "$plan" "当前应为 @$H301" "派审时给出要记录的审查
 assert_contains "$plan" "302-FE 修复中但没有带提交的审查结论" "修复中缺结论时告警"
 assert_contains "$plan" "验收 303-BE：lane-new.sh --accept 9" "巡检：待验收卡给出验收命令"
 assert_contains "$plan" "⚠️ 304-BE 开发中已" "巡检：开发中超时告警"
-assert_contains "$plan" "可派 305-BE（codex）" "巡检：名额内列出可派的卡"
+assert_contains "$plan" "可派 305-BE（codex，档位 强）" "巡检：名额内列出可派的卡"
 assert_contains "$plan" "306-FE：离开模式下不派 antigravity" "巡检：离开模式不派 antigravity"
 assert_contains "$plan" "307-BE：前置卡未合并，跳过" "巡检：前置卡未合并不派"
 assert_contains "$plan" "310-CT：离开模式下不派「契约」泳道" "巡检：离开模式不派契约等泳道"
@@ -763,7 +787,7 @@ lk=$(cd "$p11" && bash scripts/lane/lane-patrol.sh --apply 2>&1); r=$?
 [ "$r" -ne 0 ] && printf '%s' "$lk" | grep -qF "另一个巡检" && [ ! -d "$TMP/p11-305-BE" ] && ok "--apply 有锁时拒绝运行（防并发超派）" || bad "--apply 无视锁"
 rmdir "$p11/.git/lane-patrol.lock"
 ap=$(cd "$p11" && bash scripts/lane/lane-patrol.sh --apply 2>&1)
-assert_contains "$ap" "已开工 305-BE（codex）" "巡检 --apply：在名额内开工"
+assert_contains "$ap" "已开工 305-BE（codex，档位 强）" "巡检 --apply：在名额内开工"
 [ -d "$TMP/p11-305-BE" ] && [ "$(cd "$p11" && bash -c '. scripts/lane/lib.sh; card_field 305-BE 状态')" = 开发中 ] \
   && ok "--apply 确实建了 worktree、卡片改为开发中" || bad "--apply 没有开工"
 [ ! -d "$TMP/p11-306-FE" ] && [ ! -d "$TMP/p11-310-CT" ] && ok "--apply 也遵守离开模式" || bad "离开模式下派了不该派的卡"
@@ -814,6 +838,114 @@ assert_contains "$(cat "$GH11_LOG")" "### 等你决定" "评论正文就是晨�
 pf=$(cd "$p11" && env PATH="$gh11:$PATH" GH11_LIST_FAIL=1 bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --post 2>&1); r=$?
 assert_contains "$pf" "查询「待人定」Issue 失败" "待人定查询失败时在晨报里明确告警"
 [ "$r" -ne 0 ] && ! grep -q create "$GH11_LOG" && ok "查询日报 Issue 失败时不新建、不发送" || bad "查询失败仍新建了日报 Issue（rc=${r}）"
+
+echo; echo "== 12. 减重：模型档位、流程分档、成本（D10） =="
+p12="$TMP/p12"; init_repo "$p12"; "$PKG_DIR/install.sh" "$p12" >/dev/null
+now12=$(date '+%Y-%m-%d %H:%M')
+mk12() {  # <卡号> <泳道> <状态> [额外行…]
+  local id="$1" ln="$2" st="$3"; shift 3
+  { echo "---"; echo "卡号: $id"; echo "标题: 测试 $id"; echo "短名: t$(echo "$id" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
+    echo "泳道: $ln"; echo "状态: $st"; echo "状态时间: $now12"; echo "需求:"; echo "可改: y/$id/*"
+    echo "验收命令: echo ok"; echo "测试库: 否"; echo "估时: 1d"; for l in "$@"; do echo "$l"; done; echo "---"; } > "$p12/docs/任务卡/$id.md"
+}
+mk12 400-BE 后端 就绪
+mk12 401-FE 前端 待审查 "流程: 轻" "风险: 低" "分支: feat/401-FE-t401fe"
+mk12 402-BE 后端 待合并 "流程: 严" "风险: 低" "需验收: 是"
+mk12 403-BE 后端 待合并 "流程: 轻" "风险: 低" "需验收: 否"
+mk12 404-BE 后端 就绪 "流程: 轻" "风险: 高"
+mk12 405-BE 后端 未就绪 "流程: 严" "需验收: 否"
+mk12 406-BE 后端 未就绪 "成本: abc"
+mk12 407-BE 后端 未就绪 "档位: 超强"
+mk12 410-BE 后端 已合并 "成本: 12.5"
+mk12 411-FE 前端 已合并 "成本: 7.5"
+mk12 412-BE 后端 已合并
+git -C "$p12" add -A && git -C "$p12" commit -q -m "chore: 减重用例" --no-verify
+l12() { (cd "$p12" && bash -c ". scripts/lane/lib.sh; $1" 2>&1); }
+assert_eq "$(l12 'card_tier 400-BE')" "强" "档位：留空按 @泳道档位（后端 → 强）"
+assert_eq "$(l12 'card_tier 411-FE')" "中" "档位：前端 → 中"
+assert_eq "$(l12 'card_tier 407-BE')" "超强" "档位：卡片覆盖"
+assert_eq "$(l12 'card_flow 400-BE')" "标准" "流程：留空按 @默认流程（标准）"
+nw=$(cd "$p12" && bash scripts/lane/lane-new.sh 400-BE 2>&1)
+assert_contains "$nw" "模型档位【强】，流程【标准】" "lane-new 提示模型档位和流程"
+nw=$(cd "$p12" && bash scripts/lane/lane-new.sh 404-BE --force 2>&1); r=$?
+assert_contains "$nw" "流程「轻」只允许风险为「低」" "lane-new 拒绝轻量流程 + 高风险（--force 也不放行）"
+[ "$r" -ne 0 ] && [ ! -d "$TMP/p12-404-BE" ] && ok "轻量 + 高风险的卡没开工" || bad "轻量 + 高风险的卡开工了"
+(cd "$p12" && bash scripts/lane/lane-status.sh 407-BE 就绪 >/dev/null)
+nw=$(cd "$p12" && bash scripts/lane/lane-new.sh 407-BE 2>&1)
+assert_contains "$nw" "档位「超强」不认识" "lane-new 拒绝不认识的档位"
+pt=$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)
+assert_contains "$pt" "401-FE 标了流程「轻」，但开工记录不是" "巡检：没有开工记录的轻量卡不免审，告警并按标准派审"
+m2=$(cd "$p12" && bash scripts/lane/lane-merge.sh 402-BE --dry-run 2>&1); r=$?
+assert_contains "$m2" "流程「严」：永不自动合并" "lane-merge：严格流程永不自动合并"
+[ "$r" -eq 1 ] && ok "严格流程退出码 1（交人合并）" || bad "严格流程退出码 ${r}"
+m3=$(cd "$p12" && bash scripts/lane/lane-merge.sh 403-BE --dry-run 2>&1)
+assert_contains "$m3" "不能免审" "lane-merge：没有开工记录的轻量卡不能免审"
+mk12 408-BE 后端 待合并 "风险: 低" "需验收: 否" "审查结论: __轻量免审__"
+m4=$(cd "$p12" && bash scripts/lane/lane-merge.sh 408-BE --dry-run 2>&1)
+assert_not_contains "$m4" "免异构审查" "标准流程的卡不能靠在结论里写特殊值冒充免审"
+assert_contains "$m4" "格式不对" "伪造的审查结论按格式错误拦下"
+bd=$(cd "$p12" && bash scripts/lane/lane-board.sh --check 2>&1); r=$?
+assert_contains "$bd" "404-BE：流程「轻」只允许风险为「低」" "看板检查：轻量 + 高风险报错"
+assert_contains "$bd" "405-BE：流程「严」应当单卡验收" "看板检查：严格流程未设单卡验收告警"
+assert_contains "$bd" "406-BE：成本「abc」不是数字" "看板检查：成本非数字告警"
+assert_contains "$bd" "407-BE：档位「超强」不认识" "看板检查：档位取值报错"
+[ "$r" -ne 0 ] && ok "看板检查有错误时返回非零" || bad "看板检查漏报"
+ct=$(cd "$p12" && bash scripts/lane/lane-cost.sh 2>&1)
+[ -n "${LANE_TEST_DEBUG:-}" ] && printf '%s\n' "$ct"
+assert_contains "$ct" "已合并 / 已交接 3 张，记了成本 2 张，合计 20.00，平均 10.00" "成本汇总：合计与平均"
+assert_contains "$ct" "有 1 张没记成本" "成本汇总：提示补记"
+assert_contains "$ct" "| codex | 1 | 12.50 | 12.50 |" "成本汇总：按代理（后端 → codex）"
+assert_contains "$ct" "| 前端 | 1 | 7.50 | 7.50 |" "成本汇总：按泳道"
+assert_eq "$(cd "$p12" && bash scripts/lane/lane-cost.sh --summary 2>&1)" "已合并 3 张，记了成本 2 张，合计 20.00" "成本汇总：--summary 一行"
+assert_eq "$(cd "$p12" && bash scripts/lane/lane-cost.sh --since '2099-01-01 00:00' --summary 2>&1)" "已合并 0 张，记了成本 0 张，合计 0.00" "成本汇总：--since 过滤"
+(cd "$p12" && bash scripts/lane/lane-status.sh 412-BE 已合并 成本=3 >/dev/null)
+assert_eq "$(cd "$p12" && bash -c '. scripts/lane/lib.sh; card_field 412-BE 状态时间')" "$now12" "收尾补记成本不改状态时间"
+rp12=$(cd "$p12" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --controller-cost 69 2>&1)
+assert_contains "$rp12" "合计 23.00" "晨报：期间合并卡的成本合计"
+assert_contains "$rp12" "总控 69.00 / 总计 92.00，占比 75%" "晨报：总控成本占比"
+assert_contains "$rp12" "⚠️ 超过 30%" "晨报：总控占比超过阈值告警"
+rp12b=$(cd "$p12" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --controller-cost 5 2>&1)
+assert_not_contains "$rp12b" "⚠️ 超过" "晨报：总控占比未超阈值不告警"
+(cd "$p12" && bash scripts/lane/lane-report.sh --controller-cost abc >/dev/null 2>&1) && bad "--controller-cost 非数字未被拒绝" || ok "--controller-cost 必须是数字"
+(cd "$p12" && bash scripts/lane/lane-status.sh 410-BE 已合并 开工代理=gemini >/dev/null)
+assert_contains "$(cd "$p12" && bash scripts/lane/lane-cost.sh 2>&1)" "| gemini | 1 | 12.50 | 12.50 |" "成本按卡片固化的开工代理分组，不按当前配置重算"
+printf '#!/usr/bin/env bash\necho "成本脚本炸了"\nexit 2\n' > "$p12/scripts/lane/lane-cost.sh"
+rc12=$(cd "$p12" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --controller-cost 69 2>&1)
+assert_contains "$rc12" "成本汇总失败（数据不全）" "晨报：成本汇总失败时明确告警"
+assert_contains "$rc12" "开发成本缺失，不计算占比" "晨报：成本缺失时不误报总控占比"
+git -C "$p12" checkout -q -- scripts/lane/lane-cost.sh
+printf '#!/usr/bin/env bash\necho "已合并 1 张，记了成本 1 张，合计 .."\n' > "$p12/scripts/lane/lane-cost.sh"
+rc12=$(cd "$p12" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --controller-cost 69 2>&1)
+assert_contains "$rc12" "成本汇总失败（数据不全）" "晨报：退出码 0 但金额畸形也判失败"
+assert_not_contains "$rc12" "总控 69.00 /" "晨报：畸形成本输出时不算占比"
+printf '#!/usr/bin/env bash\necho "已合并 1 张，记了成本 1 张，合计 5.00"\necho "多出来的一行"\n' > "$p12/scripts/lane/lane-cost.sh"
+rc12=$(cd "$p12" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --controller-cost 69 2>&1)
+assert_contains "$rc12" "成本汇总失败（数据不全）" "晨报：成本输出多于一行也判失败"
+assert_not_contains "$rc12" "总控 69.00 /" "晨报：成本输出多行时不算占比"
+printf '#!/usr/bin/env bash\necho\necho "已合并 1 张，记了成本 1 张，合计 5.00"\n' > "$p12/scripts/lane/lane-cost.sh"
+rc12=$(cd "$p12" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --controller-cost 69 2>&1)
+assert_contains "$rc12" "成本汇总失败（数据不全）" "晨报：前置空行 + 合法摘要也判失败（严格一行）"
+assert_not_contains "$rc12" "总控 69.00 /" "晨报：前置空行时不算占比"
+git -C "$p12" checkout -q -- scripts/lane/lane-cost.sh
+# 巡检免审与合并共用开工记录校验：指向别的卡的 worktree、流程行重复都不免审
+mk12 420-BE 后端 就绪 "流程: 轻" "风险: 低"
+git -C "$p12" add -A && git -C "$p12" commit -q -m "chore: 420" --no-verify
+(cd "$p12" && bash scripts/lane/lane-new.sh 420-BE >/dev/null 2>&1)
+(cd "$p12" && bash scripts/lane/lane-status.sh 420-BE 待审查 >/dev/null)
+mk12 421-FE 前端 待审查 "流程: 轻" "风险: 低" "worktree: $TMP/p12-420-BE" "分支: $(git -C "$TMP/p12-420-BE" rev-parse --abbrev-ref HEAD)"
+pt2=$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)
+assert_contains "$pt2" "免审 420-BE：流程「轻」且风险低" "开工即轻 + 低的卡免审"
+assert_contains "$pt2" "421-FE 标了流程「轻」，但开工记录不是" "卡片指向别的卡的 worktree 不免审"
+cp "$TMP/p12-420-BE/.lane" "$TMP/lane420.orig"
+echo "流程=轻" >> "$TMP/p12-420-BE/.lane"
+assert_contains "$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)" "420-BE 标了流程「轻」，但开工记录不是" "开工记录流程行重复时不免审"
+sed "s/^风险=.*/风险=$(printf '低\t高')/" "$TMP/lane420.orig" > "$TMP/p12-420-BE/.lane"
+assert_contains "$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)" "420-BE 标了流程「轻」，但开工记录不是" "开工风险夹制表符（低<TAB>高）时不免审"
+grep -v '^代理=' "$TMP/lane420.orig" > "$TMP/p12-420-BE/.lane"
+assert_contains "$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)" "420-BE 标了流程「轻」，但开工记录不是" "开工记录缺代理时不免审"
+{ cat "$TMP/lane420.orig"; echo "代理=claude"; } > "$TMP/p12-420-BE/.lane"
+assert_contains "$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)" "420-BE 标了流程「轻」，但开工记录不是" "开工记录代理重复时不免审"
+cp "$TMP/lane420.orig" "$TMP/p12-420-BE/.lane"
 
 echo
 echo "==============================="

@@ -174,6 +174,9 @@ done
 hard=0
 hard_err() { echo "❌ $*"; hard=$((hard+1)); }
 agent=$(card_agent "$id")
+word_in "$(card_tier "$id")" "$TIERS_ALLOWED" || hard_err "档位「$(card_tier "$id")」不认识，只能是：${TIERS_ALLOWED}"
+word_in "$(card_flow "$id")" "$FLOWS_ALLOWED" || hard_err "流程「$(card_flow "$id")」不认识，只能是：${FLOWS_ALLOWED}"
+[ "$(card_flow "$id")" = 轻 ] && [ "$(card_field "$id" 风险)" != 低 ] && hard_err "流程「轻」只允许风险为「低」的卡（现在是「$(card_field "$id" 风险)」）"
 agent_valid "$agent" || hard_err "代理「${agent}」不认识，只能是：${AGENTS_ALLOWED}（区分大小写）"
 myports=$(card_ports "$id" 2>/dev/null)
 seen=" "
@@ -215,7 +218,7 @@ else
   git worktree add -q -b "$branch" "$wt" "$BASE_REF" || die "建 worktree 失败"
   echo "✅ worktree $wt · 分支 ${branch}（基于 ${BASE_REF}）"
 fi
-write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db" "代理=$agent"
+write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db" "代理=$agent" "流程=$(card_flow "$id")" "风险=$(card_field "$id" 风险)"
 echo "✅ 写入 .lane 和 .claude/settings.local.json（$lane 泳道权限 + 实时守卫）"
 
 if [ -n "$db" ]; then
@@ -237,7 +240,7 @@ else
 fi
 title=$(card_field "$id" 标题)
 echo
-echo "下一步：在 $wt 用【${agent}】打开新会话（审查将交给 $(review_agent_for "$agent")）"
+echo "下一步：在 $wt 用【${agent}】打开新会话，模型档位【$(card_tier "$id")】，流程【$(card_flow "$id")】（审查将交给 $(review_agent_for "$agent")）"
 echo "  桌面端：在 $agent 桌面端新建会话，工作目录选 ${wt}（不要让应用再另建 worktree）"
 echo "  总控派发：Agent HUD start_session(client=${agent}, folder=${wt}, text=\"开工\")"
 echo "  会话标题：[$lane] $id $title"

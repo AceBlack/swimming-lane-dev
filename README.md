@@ -104,6 +104,7 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 | `scripts/lane/lane-status.sh <卡号> <状态>` | 总控 | 更新任务卡状态与字段 |
 | `scripts/lane/lane-patrol.sh [--apply]` | 总控 / 定时任务 | 巡检：按拉动顺序列出下一步，`--apply` 时自动合并与开工 |
 | `scripts/lane/lane-report.sh [--post]` | 总控 / 定时任务 | 晨报，可发到「总控日报」Issue |
+| `scripts/lane/lane-cost.sh [--since]` | 总控 | 按卡片「成本」汇总单卡成本（按代理 / 泳道 / 流程） |
 | `scripts/lane/lane-merge.sh <卡号>` | 总控 | 低风险卡自动合并：硬条件全满足才合并，`@自动合并` 控制 off / dry-run / on |
 | `scripts/lane/lane-done.sh <卡号>` | 总控 | PR 合并后清理开发/审查/验收 worktree、分支与测试库，解锁下游卡 |
 

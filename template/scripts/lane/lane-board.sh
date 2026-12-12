@@ -145,6 +145,21 @@ function gensub_safe(s) { gsub(/-/, "_", s); return s }
 
 bad=$(printf '%s\n' "$report" | sed -n 's/^BAD=//p')
 report=$(printf '%s\n' "$report" | grep -v '^BAD=')
+# 流程 / 档位 / 成本字段校验（D10）
+for x in $(cards_all); do
+  fl=$(card_flow "$x"); tr_=$(card_tier "$x"); co=$(card_field "$x" 成本)
+  word_in "$fl" "$FLOWS_ALLOWED" || { report="$report
+- ❌ ${x}：流程「${fl}」不认识（只能是 ${FLOWS_ALLOWED}）"; bad=$(( ${bad:-0} + 1 )); }
+  word_in "$tr_" "$TIERS_ALLOWED" || { report="$report
+- ❌ ${x}：档位「${tr_}」不认识（只能是 ${TIERS_ALLOWED}）"; bad=$(( ${bad:-0} + 1 )); }
+  [ "$fl" = 轻 ] && [ "$(card_field "$x" 风险)" != 低 ] && { report="$report
+- ❌ ${x}：流程「轻」只允许风险为「低」"; bad=$(( ${bad:-0} + 1 )); }
+  [ "$fl" = 严 ] && [ "$(card_field "$x" 需验收)" != 是 ] && report="$report
+- ⚠️  ${x}：流程「严」应当单卡验收（需验收: 是）"
+  [ -n "$co" ] && ! echo "$co" | grep -qE '^[0-9]+(\.[0-9]+)?$' && report="$report
+- ⚠️  ${x}：成本「${co}」不是数字，lane-cost.sh 会跳过"
+done
+[ "${bad:-0}" -gt 0 ] && report=$(printf '%s\n' "$report" | grep -v '^- ✅ 无错误$')
 # 任务卡目录里文件名不符合 @卡号格式 的卡会被所有脚本忽略，这里显式报出来（常见于老 .lanes 用分段卡号 256-BE）
 ignored=$(ls "$MAIN_WT/$CARD_DIR" 2>/dev/null | grep '\.md$' | grep -v '^_' | sed 's/\.md$//' | grep -vE "^($CARD_RE)$")
 if [ -n "$ignored" ]; then

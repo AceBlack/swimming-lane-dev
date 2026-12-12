@@ -42,6 +42,9 @@ fi
 
 br=$(card_field "$id" 分支); wt=$(card_field "$id" worktree)
 [ -z "$wt" ] && wt=$(card_wt_path "$id")
+# 清理前先取开工记录里的实际代理 / 流程，写回卡片，成本统计按实际值分组（不受日后改默认配置影响）
+ka=""; kf=""
+if [ -f "$wt/.lane" ]; then ka=$(lane_get 代理 "$wt"); kf=$(lane_get 流程 "$wt"); fi
 
 pr=""; merged=0
 if has_gh && [ -n "$br" ]; then
@@ -113,7 +116,7 @@ if [ "$merged" = 1 ]; then
   if [ -f "$MAIN_WT/$HANDOFF_DIR/$id.md" ] || git cat-file -e "$BASE_REF:$HANDOFF_DIR/$id.md" 2>/dev/null; then
     st=已交接
   fi
-  "$(dirname "$0")/lane-status.sh" "$id" "$st" ${pr:+"PR=#$pr"} ${commit_flag:+"$commit_flag"}
+  "$(dirname "$0")/lane-status.sh" "$id" "$st" ${pr:+"PR=#$pr"} ${ka:+"开工代理=$ka"} ${kf:+"开工流程=$kf"} ${commit_flag:+"$commit_flag"}
   [ "$st" = 已合并 ] && echo "⚠️  $HANDOFF_DIR/$id.md 不在主分支上：让原会话补交接（或在补交接 PR 合并后改为 已交接）"
   [ "$ff_ok" = 0 ] && [ "$st" = 已交接 ] && info "交接记录已在 $BASE_REF 上；请尽快 git pull --rebase 同步本地主目录"
 else

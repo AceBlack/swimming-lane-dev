@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # 晨报（总控用，D6）：汇总一段时间内的推进情况和需要人决定的事，人每天早上看一次即可。
-# 用法：lane-report.sh [--since "YYYY-MM-DD HH:MM"] [--post]
+# 用法：lane-report.sh [--since "YYYY-MM-DD HH:MM"] [--controller-cost <金额>] [--post]
 #   --since  统计起点，默认昨天 18:00；终点是现在
+#   --controller-cost  期间总控会话的标价金额（总控按 Agent HUD 统计传入），用来算总控成本占比
 #   --post   发到 GitHub Issue「总控日报」（按标签 总控日报 查找，没有就新建）；需要 gh
 # 只读：不改卡片、不加锁、不写 FETCH_HEAD / 远端跟踪分支；巡检只调用一次、结果复用。
 # 没有 gh 时跳过 Issue 相关段落；gh 查询失败会在报告里明确告警，不当作"没有"。
 . "$(dirname "$0")/lib.sh"
 
-since=""; post=0
+since=""; post=0; ctrl=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) since="${2:-}"; [ -z "$since" ] && die "--since 需要时间"; shift 2;;
     --post) post=1; shift;;
+    --controller-cost) ctrl="${2:-}"; echo "$ctrl" | grep -qE '^[0-9]+(\.[0-9]+)?$' || die "--controller-cost 需要数字金额"; shift 2;;
     -h|--help) sed -n '2,7p' "$0"; exit 0;;
     *) die "未知参数：$1";;
   esac
@@ -96,9 +98,31 @@ build_report() {
     echo "- $(printf '%s\n' "$h" | tail -1 | tr -d '*')"
   fi
 
+  # ---------- 成本 ----------
+  echo; echo "### 成本"
+  dev=$("$here/lane-cost.sh" --since "$since" --summary 2>/dev/null); drc=$?
+  cost_ok=1
+  if [ "$drc" -ne 0 ] || [ "$(printf '%s\n' "$dev" | wc -l | tr -d ' ')" != 1 ] \
+     || ! printf '%s\n' "$dev" | grep -qE '^已合并 [0-9]+ 张，记了成本 [0-9]+ 张，合计 [0-9]+\.[0-9]{2}$'; then
+    cost_ok=0; echo "- ⚠️ 成本汇总失败（数据不全）：${dev:-无输出}"
+  else
+    echo "- 期间合并的卡：$dev"
+    printf '%s\n' "$dev" | grep -q '^已合并 \([0-9]*\) 张，记了成本 \1 张' || echo "- ⚠️ 有卡没记成本，以下占比偏高（数据不全）"
+  fi
+  if [ -n "$ctrl" ] && [ "$cost_ok" = 0 ]; then echo "- 总控 ${ctrl}：开发成本缺失，不计算占比"
+  elif [ -n "$ctrl" ]; then
+    dsum=$(printf '%s\n' "$dev" | sed -nE 's/.*合计 ([0-9.]+).*/\1/p'); dsum=${dsum:-0}
+    lim=$(cfg 总控成本告警 30)
+    awk -v c="$ctrl" -v d="$dsum" -v lim="$lim" 'BEGIN {
+      tot = c + d; r = (tot > 0) ? c * 100 / tot : 0
+      printf "- 总控 %.2f / 总计 %.2f，占比 %.0f%%", c, tot, r
+      if (r > lim) printf "（⚠️ 超过 %s%%：协调开销过高，检查总控是否在用短会话、是否读了大文件）", lim
+      printf "\n" }'
+  fi
+
   # ---------- 今天建议 ----------
   echo; echo "### 今天建议"
-  sug=$(printf '%s\n' "$PATROL" | grep -E '^- (⏸|⏳|❌|派审|退修|送审|验收|可派|⚠️)' | head -8)
+  sug=$(printf '%s\n' "$PATROL" | grep -E '^- (⏸|⏳|❌|派审|免审|退修|送审|验收|可派|⚠️)' | head -8)
   [ "$PATROL_OK" = 1 ] || sug="- ⚠️ 巡检失败，无法给出建议：${PATROL_ERR}"
   if [ -n "$sug" ]; then printf '%s\n' "$sug"; else echo "- 无需处理"; fi
   echo; printf '%s\n' "$PATROL" | grep '^巡检小结'

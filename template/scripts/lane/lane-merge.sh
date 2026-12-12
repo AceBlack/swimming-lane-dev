@@ -49,6 +49,10 @@ st=$(card_field "$id" 状态)
 [ "$st" = 待合并 ] && pass "状态：待合并" || miss "状态是「${st}」，不是待合并"
 risk=$(card_field "$id" 风险)
 [ "$risk" = 低 ] && pass "风险：低" || miss "风险是「${risk:-空（按高）}」，只有「低」能自动合并"
+flow=$(card_flow "$id")
+if ! word_in "$flow" "$FLOWS_ALLOWED"; then miss "流程「${flow}」不认识，只能是：$FLOWS_ALLOWED"
+elif [ "$flow" = 严 ]; then miss "流程「严」：永不自动合并，交人合并"
+else pass "流程：$flow"; fi
 acc=$(card_field "$id" 需验收)
 [ "$acc" = 否 ] && pass "不需单卡验收" || miss "需验收是「${acc:-空}」，只有明确写「否」才能自动合并"
 
@@ -67,12 +71,32 @@ else
   dev_agent=$(lane_get 代理 "$dev_wt")
   agent_valid "$dev_agent" || { miss "开工记录里的代理「${dev_agent}」不是单个合法代理"; dev_agent=""; }
 fi
+# 开工时固化的流程 / 风险：开工后改卡片降级（标准 → 轻、高 → 低）不算数
+# 只有「流程」「风险」两行都不存在的老记录才按旧规则（且不能免审）；缺一行、重复都拦下。开工记录里出现过「严」一律不自动合并
+rec_flow=""; rec_risk=""; has_rec=0
+if [ -n "$dev_wt" ] && [ -f "$dev_wt/.lane" ]; then
+  nf=$(lane_key_count 流程 "$dev_wt"); nr=$(lane_key_count 风险 "$dev_wt")
+  awk -F= '$1 == "流程" && $2 == "严"' "$dev_wt/.lane" | grep -q . && miss "开工记录的流程是「严」：永不自动合并"
+  if [ "$nf" = 1 ] && [ "$nr" = 1 ]; then
+    rec_flow=$(lane_get 流程 "$dev_wt"); rec_risk=$(lane_get 风险 "$dev_wt"); has_rec=1
+    [ "$rec_flow" = "$flow" ] || miss "流程与开工记录不一致（开工时「${rec_flow}」，现在「${flow}」）：开工后改流程需人确认"
+    [ "$rec_risk" = "$risk" ] || miss "风险与开工记录不一致（开工时「${rec_risk:-空}」，现在「${risk:-空}」）：开工后改风险需人确认"
+  elif [ "$nf" != 0 ] || [ "$nr" != 0 ]; then
+    miss "开工记录的「流程」「风险」残缺或重复（流程 $nf 行、风险 $nr 行），无法核对"
+  fi
+fi
 
 # 审查结论必须完整、唯一：<审查代理> 🔴<n> 🟡<n> @<审查时的提交 SHA>
 verdict=$(card_field "$id" 审查结论)
+# 免审只认开工记录里的「流程=轻 且 风险=低」，且当前卡片也一致；没有开工记录（老 worktree）就不免审
+light_skip=0
+[ "$flow" = 轻 ] && [ -z "$verdict" ] && [ "$has_rec" = 1 ] && [ "$rec_flow" = 轻 ] && [ "$rec_risk" = 低 ] && [ "$risk" = 低 ] && light_skip=1
+[ "$flow" = 轻 ] && [ -z "$verdict" ] && [ "$light_skip" = 0 ] && miss "流程「轻」但开工记录不是「轻 + 风险低」（或没有开工记录），不能免审"
 VERDICT_RE='^(claude|codex|antigravity|gemini) 🔴([0-9]+) 🟡([0-9]+) @([0-9a-f]{7,40})$'
 reviewer=""; red=""; rev_sha=""
-if ! printf '%s\n' "$verdict" | grep -qE "$VERDICT_RE"; then
+if [ "$light_skip" = 1 ]; then
+  pass "流程「轻」：免异构审查（仍要求风险低、检查全绿等其余条件）"
+elif ! printf '%s\n' "$verdict" | grep -qE "$VERDICT_RE"; then
   miss "「审查结论」缺失或格式不对：「${verdict}」（应为：codex 🔴0 🟡2 @<审查的提交 SHA>）"
 else
   reviewer=$(printf '%s\n' "$verdict" | sed -E "s/$VERDICT_RE/\\1/")

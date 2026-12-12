@@ -149,6 +149,29 @@ card_agent_set() {
 AGENTS_ALLOWED="claude codex antigravity gemini"
 # agent_valid <值>：恰好是一个合法代理名
 agent_valid() { local a; for a in $AGENTS_ALLOWED; do [ "$1" = "$a" ] && return 0; done; return 1; }
+# ---------- 模型档位与流程分档（D10-D / D10-E） ----------
+TIERS_ALLOWED="强 中 轻"; FLOWS_ALLOWED="轻 标准 严"
+# card_tier <卡号>：卡片「档位」→ .lanes「@泳道档位」按泳道取 → 中
+card_tier() { local t; t=$(card_field "$1" 档位); [ -z "$t" ] && t=$(kv "$(cfg 泳道档位)" "$(card_field "$1" 泳道)"); echo "${t:-中}"; }
+# card_flow <卡号>：卡片「流程」→ .lanes「@默认流程」→ 标准
+card_flow() { local f; f=$(card_field "$1" 流程); echo "${f:-$(cfg 默认流程 标准)}"; }
+word_in() { local w; for w in $2; do [ "$1" = "$w" ] && return 0; done; return 1; }   # 精确匹配单个词
+
+# kickoff_rec <卡号>：校验并读取卡片 worktree 的开工记录。worktree 有 .lane、卡号恰好一行且是本卡、当前分支是卡片分支、
+# 流程和风险各恰好一行，才输出「<流程>\t<风险>」；否则输出空（调用方按"没有可信的开工记录"处理）
+kickoff_rec() {
+  local wt br hb f r a; wt=$(card_field "$1" worktree); br=$(card_field "$1" 分支)
+  [ -n "$wt" ] && [ -f "$wt/.lane" ] && [ -n "$br" ] || return 0
+  [ "$(lane_key_count 卡号 "$wt")" = 1 ] && [ "$(lane_get 卡号 "$wt")" = "$1" ] || return 0
+  hb=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null) && [ "$hb" = "$br" ] || return 0
+  [ "$(lane_key_count 代理 "$wt")" = 1 ] && a=$(lane_get 代理 "$wt") && agent_valid "$a" || return 0
+  [ "$(lane_key_count 流程 "$wt")" = 1 ] && [ "$(lane_key_count 风险 "$wt")" = 1 ] || return 0
+  f=$(lane_get 流程 "$wt"); r=$(lane_get 风险 "$wt")
+  word_in "$f" "$FLOWS_ALLOWED" || return 0          # 取值必须是单个合法词（不夹制表符、空格）
+  case "$r" in ''|低|高) ;; *) return 0;; esac
+  printf '%s\t%s\n' "$f" "$r"
+}
+
 # card_dev_agent <卡号>：实际写代码的代理——优先卡片 worktree 的开工记录（恰好一行且合法），否则同 card_agent
 card_dev_agent() {
   local wt a; wt=$(card_field "$1" worktree)

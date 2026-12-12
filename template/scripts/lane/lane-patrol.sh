@@ -81,6 +81,14 @@ for c in $L_rev; do
   h=$(head_of "$c"); h12=$(echo "$h" | cut -c1-12)
   v=$(card_field "$c" 审查结论); vsha=$(at_sha "$v")
   dev_a=$(card_dev_agent "$c"); rv=$(review_agent_for "$dev_a")
+  if [ "$(card_flow "$c")" = 轻 ] && [ -z "$v" ]; then
+    kr=$(kickoff_rec "$c")   # 与合并共用的开工记录校验
+    if [ "$kr" = "$(printf '轻\t低')" ] && [ "$(card_field "$c" 风险)" = 低 ]; then
+      nx=待合并; [ "$(card_field "$c" 需验收)" = 是 ] && nx=待验收
+      echo "- 免审 ${c}：流程「轻」且风险低，核对 lane-check 与 CI 后 lane-status.sh $c $nx"; continue
+    fi
+    echo "- ⚠️ $c 标了流程「轻」，但开工记录不是「轻 + 风险低」（或卡片风险不是低）：按标准流程派审"
+  fi
   if [ -n "$v" ] && starts "$h" "$vsha"; then echo "- $c 已有对当前提交的审查结论「${v}」：按结论改状态（有 🔴 → 修复中，否则 → 待验收 / 待合并）"; continue; fi
   d=$(card_field "$c" 审查派发); dsha=$(at_sha "$d")
   if starts "$h" "$dsha"; then echo "- $c 审查进行中（${d}），等结论，不重复派"; continue; fi
@@ -149,9 +157,9 @@ else
     if [ "$away" = on ] && [ "$ag" = antigravity ]; then echo "- ${c}：离开模式下不派 antigravity，留到人在时"; continue; fi
     if [ "$away" = on ] && in_list "$ln" "$away_lanes"; then echo "- ${c}：离开模式下不派「${ln}」泳道的卡，留到人在时"; continue; fi
     if [ "$apply" = 1 ]; then
-      if o=$("$here/lane-new.sh" "$c" 2>&1); then echo "- ✅ 已开工 ${c}（${ag}）：有该卡的现成会话就复用，否则经 Agent HUD 在 $(card_field "$c" worktree) 开会话，第一句「开工」"
+      if o=$("$here/lane-new.sh" "$c" 2>&1); then echo "- ✅ 已开工 ${c}（${ag}，档位 $(card_tier "$c")）：有该卡的现成会话就复用，否则经 Agent HUD 在 $(card_field "$c" worktree) 开会话，第一句「开工」"
       else say "- ❌ $c 开工失败：$(printf '%s\n' "$o" | grep -m1 '❌' | sed 's/^❌ *//')"; continue; fi
-    else echo "- 可派 ${c}（${ag}）：lane-new.sh $c"; fi
+    else echo "- 可派 ${c}（${ag}，档位 $(card_tier "$c")）：lane-new.sh $c"; fi
     a_dispatch=$((a_dispatch+1))
   done
   [ -z "$L_rdy" ] && echo "- 没有就绪的卡"
