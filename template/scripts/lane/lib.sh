@@ -149,6 +149,22 @@ card_agent_set() {
 AGENTS_ALLOWED="claude codex antigravity gemini"
 # agent_valid <值>：恰好是一个合法代理名
 agent_valid() { local a; for a in $AGENTS_ALLOWED; do [ "$1" = "$a" ] && return 0; done; return 1; }
+# card_dev_agent <卡号>：实际写代码的代理——优先卡片 worktree 的开工记录（恰好一行且合法），否则同 card_agent
+card_dev_agent() {
+  local wt a; wt=$(card_field "$1" worktree)
+  if [ -n "$wt" ] && [ -f "$wt/.lane" ] && [ "$(lane_key_count 代理 "$wt")" = 1 ]; then
+    a=$(lane_get 代理 "$wt"); agent_valid "$a" && { echo "$a"; return; }
+  fi
+  card_agent "$1"
+}
+# review_target_sha <卡号>：审查要看的提交，与 lane-review.sh 一致——有远端取远端分支（只读私有拉取），否则本地分支；取不到输出空
+review_target_sha() {
+  local br r; br=$(card_field "$1" 分支); [ -z "$br" ] && return 0
+  if git remote | grep -qx "$REMOTE"; then
+    r=$(priv_fetch "$br" "rt-$1") && git rev-parse -q --verify "$r" 2>/dev/null
+  else git rev-parse -q --verify "refs/heads/$br" 2>/dev/null; fi
+  return 0
+}
 # card_agent <卡号>：明确指定的代理 → 「@默认开发代理」
 card_agent() { local a; a=$(card_agent_set "$1"); echo "${a:-$(cfg 默认开发代理 claude)}"; }
 # review_agent_for <写代码的代理>：「@审查矩阵」→「@默认审查代理」；结果绝不等于写代码的代理
@@ -178,6 +194,13 @@ lane_doc() {
 # ---------- .lane（每个 worktree 根目录一份，不进 git） ----------
 # lane_key_count <键> [目录]：.lane 里该键出现几行（关键字段要求恰好一行，防止多行只读到第一行）
 lane_key_count() { local f="${2:-$ROOT}/.lane"; [ -f "$f" ] || { echo 0; return; }; awk -F= -v k="$1" '$1 == k { n++ } END { print n + 0 }' "$f"; }
+# 只读评估用的私有拉取：拉到本进程独占的临时引用，不写 FETCH_HEAD、不动远端跟踪分支；用完调用 priv_cleanup
+PRIV_NS="refs/lane-tmp/$$"
+priv_fetch() {  # <远端引用> <名字>：成功时输出临时引用名
+  # --refmap= 不按 remote.<名>.fetch 顺带更新远端跟踪分支；--no-tags 不跟随标签；--no-prune 不清理
+  git fetch -q --no-write-fetch-head --refmap= --no-tags --no-prune "$REMOTE" "+$1:$PRIV_NS/$2" 2>/dev/null && echo "$PRIV_NS/$2"
+}
+priv_cleanup() { git for-each-ref --format='%(refname)' "$PRIV_NS" 2>/dev/null | while read -r r; do git update-ref -d "$r"; done; }
 # 自动合并的待确认记录：已提交合并但未确认完成的 PR（每行「<PR> <卡号>」）；有记录时暂停一切自动合并
 merge_pending_file() { echo "$(git rev-parse --git-common-dir)/lane-merge-pending"; }
 lane_get() { [ -f "${2:-$ROOT}/.lane" ] && awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "${2:-$ROOT}/.lane"; }
@@ -210,7 +233,7 @@ to_epoch() {  # 支持 "2026-12-06 10:00" 和 "2026-12-06T10:00:00Z"
   local t="$1"
   case "$t" in
     *T*Z) date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$t" +%s 2>/dev/null || date -u -d "$t" +%s 2>/dev/null;;
-    *) date -j -f '%Y-%m-%d %H:%M' "$t" +%s 2>/dev/null || date -d "$t" +%s 2>/dev/null;;
+    *) date -j -f '%Y-%m-%d %H:%M:%S' "$t:00" +%s 2>/dev/null || date -d "$t" +%s 2>/dev/null;;   # 补 :00，否则 macOS 会用当前秒数填
   esac
 }
 hours_since() { local e; e=$(to_epoch "$1"); [ -n "$e" ] && echo $(( ($(date +%s) - e) / 3600 )); }

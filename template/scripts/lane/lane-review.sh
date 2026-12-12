@@ -44,15 +44,24 @@ else
   wt=$(card_wt_path "review-$slug")
 fi
 
-# 复用已有审查 worktree 前对齐到目标的最新提交（复审时 PR 可能已有新推送），有本地改动则拒绝
+trap 'priv_cleanup' EXIT   # 对齐时的临时引用，任何退出路径都清掉
+if [ ! -d "$wt" ]; then
+  if [ "$prompt_only" = 1 ]; then
+    "$(dirname "$0")/lane-new.sh" --review "$target" >/dev/null || die "创建审查 worktree 失败"
+  else
+    "$(dirname "$0")/lane-new.sh" --review "$target" || die "创建审查 worktree 失败"
+  fi
+fi
+
+# 审查副本（新建或复用）一律对齐到审查目标的最新提交：有远端取远端（PR 用 pull/N/head），否则本地分支；与 lane-patrol.sh 一致。有本地改动则拒绝
 if [ -d "$wt" ]; then
   wst=$(git -C "$wt" status --porcelain 2>/dev/null) || die "读取审查 worktree $wt 状态失败"
   [ -n "$wst" ] && die "审查 worktree $wt 有本地改动，审查副本必须干净"
   tgt=""
   if git remote | grep -qx "$REMOTE"; then
     if [ -n "$pr" ]; then ref="pull/$pr/head"; else ref="$br"; fi
-    git fetch -q "$REMOTE" "$ref" 2>/dev/null || die "拉取审查目标 $REMOTE $ref 失败"
-    tgt=$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)
+    r=$(priv_fetch "$ref" review) || die "拉取审查目标 $REMOTE $ref 失败"
+    tgt=$(git rev-parse -q --verify "$r" 2>/dev/null)
   else
     [ -n "$pr" ] && die "没有远端 ${REMOTE}，无法按 PR 号对齐审查副本"
     tgt=$(git rev-parse -q --verify "$br" 2>/dev/null)
@@ -62,28 +71,22 @@ if [ -d "$wt" ]; then
     git -C "$wt" checkout -q --detach "$tgt" || die "审查 worktree 切到最新提交失败"
     echo "ℹ️  审查 worktree 已对齐到最新提交 $(echo "$tgt" | cut -c1-12)" >&2
   fi
-  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$tgt" ] || die "审查 worktree 没有停在目标提交上"
+  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$tgt" ] || { priv_cleanup; die "审查 worktree 没有停在目标提交上"; }
+  priv_cleanup
 fi
-if [ ! -d "$wt" ]; then
-  if [ "$prompt_only" = 1 ]; then
-    "$(dirname "$0")/lane-new.sh" --review "$target" >/dev/null || die "创建审查 worktree 失败"
-  else
-    "$(dirname "$0")/lane-new.sh" --review "$target" || die "创建审查 worktree 失败"
-  fi
-fi
-
 # 读 .lane 元信息
 id=$(lane_get 卡号 "$wt")
 pr=$(lane_get PR "$wt")
 br=$(lane_get 分支 "$wt")
 
 # 2. 组装最小化跨模型审查提示词（只读三样：diff + 契约 + AC）
-ctx_text=$(cd "$wt" && bash "$wt/scripts/lane/lane-ctx.sh")
+# 只执行主目录（可信）的脚本和规则：审查副本里的代码来自待审 PR，可能改过 lane-ctx.sh / lib.sh / .lanes，只当数据读
+ctx_text=$(cd "$wt" && LANE_FILE="$MAIN_WT/.lanes" bash "$MAIN_WT/scripts/lane/lane-ctx.sh")
 review_doc=$(cat "$MAIN_WT/$FLOW_DIR/50-审查.md" 2>/dev/null || true)
 
 rev_sha=$(git -C "$wt" rev-parse --short=12 HEAD 2>/dev/null)
 prompt_file=$(mktemp)
-trap 'rm -f "$prompt_file"' EXIT
+trap 'rm -f "$prompt_file"; priv_cleanup' EXIT
 
 cat > "$prompt_file" <<EOF
 你是本仓库的独立【审查泳道】会话（使用与开发不同的模型提供独立视角）。
@@ -158,7 +161,7 @@ fi
 # 4. 执行本地 CLI 跨模型只读审查
 command -v "$chosen" >/dev/null 2>&1 || die "找不到 CLI「${chosen}」；可改用 --engine print 配合 Agent HUD / 桌面端派发"
 out_file=$(mktemp)
-trap 'rm -f "$prompt_file" "$out_file"' EXIT
+trap 'rm -f "$prompt_file" "$out_file"; priv_cleanup' EXIT
 
 echo "== 正在调用 ${chosen}${model:+ ($model)} 进行只读审查（worktree：${wt}）=="
 set -o pipefail

@@ -115,12 +115,15 @@ if [ "$kind" != dev ]; then
     exit 0
   else
     # 非 GitHub 仓库 / 本地分支模式
-    ref="$target"
-    if ! git rev-parse -q --verify "$ref" >/dev/null 2>&1; then
-      if git rev-parse -q --verify "$REMOTE/$ref" >/dev/null 2>&1; then ref="$REMOTE/$ref"
+    br="${target#"$REMOTE/"}"
+    ref=""
+    # 有远端时先私有拉取远端分支的最新提交（远端独有的分支也能建；不写 FETCH_HEAD、不动跟踪分支）
+    if git remote | grep -qx "$REMOTE" && r=$(priv_fetch "$br" newrev); then ref=$(git rev-parse -q --verify "$r"); priv_cleanup; fi
+    if [ -z "$ref" ]; then
+      if git rev-parse -q --verify "$target" >/dev/null 2>&1; then ref="$target"
+      elif git rev-parse -q --verify "$REMOTE/$br" >/dev/null 2>&1; then ref="$REMOTE/$br"
       else die "找不到分支或提交：$target"; fi
     fi
-    br="${target#"$REMOTE/"}"
     id=$(card_id_from_branch "$br")
     [ -z "$id" ] && info "分支 $br 里没有卡号，派工说明里不会附卡片"
     slug="${id:-$(echo "$br" | tr '/ ' '--' | tr -cd 'A-Za-z0-9_-')}"

@@ -12,7 +12,9 @@ shift 2
 in_list "$st" "$STATUSES" || die "未知状态「${st}」，可选：$STATUSES"
 f=$(card_file "$id"); [ -f "$f" ] || die "没有任务卡 $f"
 
-commit=0; sets="状态=$st"$'\n'"状态时间=$(now_str)"; shown=""
+# 状态时间 = 进入当前状态的时间：状态没变（只补字段，如 审查派发、PR）时不刷新，避免绕过超时判断
+if [ "$(card_field "$id" 状态)" = "$st" ]; then sets="状态=$st"; else sets="状态=$st"$'\n'"状态时间=$(now_str)"; fi
+commit=0; shown=""
 for a in "$@"; do
   case "$a" in --commit) commit=1;; *=*) sets="$sets"$'\n'"$a"; shown="$shown $a";; *) die "参数要写成 字段=值：$a";; esac
 done

@@ -648,6 +648,173 @@ board_feat=$(cd "$v3" && bash scripts/lane/lane-board.sh 2>&1)
 assert_contains "$board_feat" "| 256 | BE 已合并 · CT 已合并 · FE 就绪 | 2/3 |" "看板按功能号汇总各段状态"
 assert_contains "$board_feat" "| 256b | BE 就绪 | 0/1 |" "拆卡 256b 单独汇总"
 
+echo; echo "== 11. 巡检 lane-patrol.sh 与晨报 lane-report.sh（D6） =="
+p11="$TMP/p11"; bare11="$TMP/p11-origin.git"
+init_repo "$p11"; git init -q --bare -b main "$bare11"; git -C "$p11" remote add origin "$bare11"
+"$PKG_DIR/install.sh" "$p11" >/dev/null
+sed -i.bak -e 's/^@WIP .*/@WIP         开发=5 待审查=3 待合并=2 会话=6/' -e 's/^@离开模式 .*/@离开模式    on/' "$p11/.lanes" && rm -f "$p11/.lanes.bak"
+now11=$(date '+%Y-%m-%d %H:%M')
+mk11() {  # <卡号> <泳道> <状态> [额外 front matter 行…]
+  local id="$1" ln="$2" st="$3"; shift 3
+  { echo "---"; echo "卡号: $id"; echo "标题: 测试 $id"; echo "短名: t$(echo "$id" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
+    echo "泳道: $ln"; echo "状态: $st"; echo "状态时间: $now11"; echo "需求:"; echo "可改: x/$id/*"
+    echo "验收命令: echo ok"; echo "测试库: 否"; echo "估时: 1d"; for l in "$@"; do echo "$l"; done; echo "---"; } > "$p11/docs/任务卡/$id.md"
+}
+setf11() { sed -i.bak "s|^$2:.*|$2: $3|" "$p11/docs/任务卡/$1.md" && rm -f "$p11/docs/任务卡/$1.md.bak"; }
+mk11 300-BE 后端 待合并 "风险: 低" "需验收: 否" "PR: #8"
+mk11 301-BE 后端 待审查 "分支: feat/301-BE-t301be" "审查结论:" "审查派发:"
+mk11 302-FE 前端 修复中 "分支: feat/302-FE-t302fe" "worktree: /tmp/x302" "审查结论:" "退修派发:"
+mk11 303-BE 后端 待验收 "PR: #9"
+mk11 304-BE 后端 开发中
+setf11 304-BE 状态时间 "2026-01-01 09:00"
+mk11 305-BE 后端 就绪
+mk11 306-FE 前端 就绪 "代理: antigravity"
+mk11 307-BE 后端 就绪 "依赖: 308-BE"
+mk11 308-BE 后端 未就绪
+mk11 309-BE 后端 阻塞 "备注: 等#12"
+mk11 310-CT 契约 就绪
+git -C "$p11" add -A && git -C "$p11" commit -q -m "chore: 巡检用例" --no-verify && git -C "$p11" push -q origin main
+git -C "$p11" branch feat/301-BE-t301be; git -C "$p11" branch feat/302-FE-t302fe
+git -C "$p11" push -q origin feat/301-BE-t301be feat/302-FE-t302fe
+H301=$(git -C "$p11" rev-parse --short=12 feat/301-BE-t301be)
+git -C "$p11" fetch -q origin   # 先造出 FETCH_HEAD 和远端跟踪分支，用来证明只读路径不动它们
+# 让远端前进：另一个克隆推新提交和新标签到 main；本地还没 fetch，只读路径若顺带更新跟踪分支 / 跟随标签就会被发现
+git clone -q "$bare11" "$TMP/p11-other" && git -C "$TMP/p11-other" -c user.email=o@e -c user.name=o commit -q --allow-empty -m "远端新提交" \
+  && git -C "$TMP/p11-other" tag v-remote && git -C "$TMP/p11-other" push -q origin main v-remote
+snap() { git -C "$p11" for-each-ref --format='%(refname) %(objectname)'; cat "$p11/.git/FETCH_HEAD" 2>/dev/null; git -C "$p11" status --porcelain; ls "$p11/.git" | grep lock; }
+before=$(snap)
+plan=$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)
+[ -n "${LANE_TEST_DEBUG:-}" ] && printf '%s\n' "$plan"
+[ "$before" = "$(snap)" ] && [ ! -d "$TMP/p11-305-BE" ] && ok "巡检计划模式零副作用（引用、FETCH_HEAD、工作区、锁都没变）" || bad "巡检计划模式留下了副作用"
+assert_contains "$plan" "⏸ 300-BE 交人合并" "巡检：待合并卡评估自动合并，不满足时交人"
+assert_not_contains "$plan" "已自动合并 · " "（对照）只看小结行"
+assert_not_contains "$plan" "✅ 300-BE 已自动合并" "dry-run 输出里的「今日已自动合并 0 个」不再被误判为已合并"
+assert_contains "$plan" "派审 301-BE → claude" "巡检：待审查卡按审查矩阵派审（后端 codex 写 → claude 审）"
+assert_contains "$plan" "当前应为 @$H301" "派审时给出要记录的审查派发字段（以远端分支的当前提交为准）"
+assert_contains "$plan" "302-FE 修复中但没有带提交的审查结论" "修复中缺结论时告警"
+assert_contains "$plan" "验收 303-BE：lane-new.sh --accept 9" "巡检：待验收卡给出验收命令"
+assert_contains "$plan" "⚠️ 304-BE 开发中已" "巡检：开发中超时告警"
+assert_contains "$plan" "可派 305-BE（codex）" "巡检：名额内列出可派的卡"
+assert_contains "$plan" "306-FE：离开模式下不派 antigravity" "巡检：离开模式不派 antigravity"
+assert_contains "$plan" "307-BE：前置卡未合并，跳过" "巡检：前置卡未合并不派"
+assert_contains "$plan" "310-CT：离开模式下不派「契约」泳道" "巡检：离开模式不派契约等泳道"
+assert_contains "$plan" "309-BE 阻塞：等#12" "巡检：列出阻塞的卡"
+assert_contains "$plan" "派卡 1/3" "巡检：派卡名额 = 开发上限 5 − 开发中 1 − 修复中 1"
+# 派审 / 退修去重：记录了针对当前提交的派发后不再重复
+setf11 301-BE 审查派发 "claude @$H301"
+setf11 302-FE 审查结论 "claude 🔴1 🟡0 @$(git -C "$p11" rev-parse --short=12 feat/302-FE-t302fe)"
+setf11 302-FE 退修派发 "@$(git -C "$p11" rev-parse --short=12 feat/302-FE-t302fe)"
+dedup=$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)
+assert_contains "$dedup" "301-BE 审查进行中" "已派审（同一提交）不再重复派审"
+assert_contains "$dedup" "302-FE 修复进行中" "已退修（同一结论）不再重复退修"
+setf11 302-FE 退修派发 ""
+assert_contains "$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)" "退修 302-FE" "有 🔴 结论且未退修时给出退修"
+git -C "$p11" commit -q --allow-empty -m "fix" --no-verify && git -C "$p11" push -q -f origin HEAD:feat/302-FE-t302fe HEAD:feat/301-BE-t301be
+moved=$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)
+assert_contains "$moved" "送审 302-FE：修复后已有新提交" "修复后有新提交：提示送审而不是再退修"
+assert_contains "$moved" "派审 301-BE → claude" "派审后又有新提交：重新派审"
+git -C "$p11" reset -q --hard HEAD~1 && git -C "$p11" checkout -q -- docs
+git -C "$p11" push -q -f origin feat/301-BE-t301be feat/302-FE-t302fe
+before=$(snap)
+rep=$(cd "$p11" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" 2>&1)
+[ -n "${LANE_TEST_DEBUG:-}" ] && printf '%s\n' "$rep"
+[ "$before" = "$(snap)" ] && ok "晨报只读（引用、FETCH_HEAD、工作区、锁都没变）" || bad "晨报留下了副作用"
+assert_contains "$rep" "晨报" "晨报：无 gh 也能生成"
+assert_contains "$rep" "300-BE → 待合并（$now11）" "晨报：列出期间的卡片状态变化（含本分钟内的变化）"
+assert_contains "$rep" "⏸ 300-BE 交人合并" "晨报：等你决定里列出自动合并被拦的卡"
+assert_contains "$rep" "309-BE 阻塞：等#12" "晨报：列出阻塞的卡"
+assert_contains "$rep" "验收 303-BE" "晨报：今天建议包含验收等行动项"
+assert_contains "$rep" "巡检小结" "晨报：附巡检小结"
+! git -C "$p11" rev-parse -q --verify refs/tags/v-remote >/dev/null && ok "只读路径没有跟随远端新标签" || bad "只读路径拉下了远端标签"
+# 只补字段、状态不变时不刷新状态时间
+setf11 303-BE 状态时间 "2026-01-01 09:00"
+(cd "$p11" && bash scripts/lane/lane-status.sh 303-BE 待验收 "审查派发=claude @abc1234" >/dev/null)
+assert_eq "$(cd "$p11" && bash -c '. scripts/lane/lib.sh; card_field 303-BE 状态时间')" "2026-01-01 09:00" "状态不变只补字段时不刷新状态时间（不绕过超时停派）"
+(cd "$p11" && bash scripts/lane/lane-status.sh 303-BE 待合并 >/dev/null)
+[ "$(cd "$p11" && bash -c '. scripts/lane/lib.sh; card_field 303-BE 状态时间')" != "2026-01-01 09:00" ] && ok "状态变化时刷新状态时间" || bad "状态变化时没有刷新状态时间"
+git -C "$p11" checkout -q -- docs
+# 巡检对 lane-merge 结果的映射（用桩替换 lane-merge.sh）
+printf '#!/usr/bin/env bash\necho "✅ 今日已自动合并 0 个（上限 5）"\necho "🟡 dry-run：满足全部条件，本来会自动合并；未动手"\n' > "$p11/scripts/lane/lane-merge.sh"
+pm=$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)
+assert_contains "$pm" "🟡 300-BE 满足自动合并条件" "巡检：lane-merge 返回可合并时记为满足条件"
+assert_contains "$pm" "已自动合并 0 · 可自动合并 1" "巡检小结：已合并 0、可合并 1（不被「今日已自动合并」误判）"
+printf '#!/usr/bin/env bash\necho "合并 PR 出了怪错"\nexit 2\n' > "$p11/scripts/lane/lane-merge.sh"
+re2=$(cd "$p11" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" 2>&1)
+assert_contains "$re2" "❌ 300-BE 自动合并出错" "晨报：收录自动合并出错"
+git -C "$p11" checkout -q -- scripts/lane/lane-merge.sh
+printf '#!/usr/bin/env bash\necho "巡检炸了"\nexit 3\n' > "$p11/scripts/lane/lane-patrol.sh"
+re3=$(cd "$p11" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" 2>&1)
+assert_contains "$re3" "巡检脚本执行失败（退出码 3）" "晨报：巡检失败时明确告警"
+assert_not_contains "$re3" "无需处理" "晨报：巡检失败时不会报「无需处理」"
+git -C "$p11" checkout -q -- scripts/lane/lane-patrol.sh
+# 下游、超时、会话上限停派
+sed -i.bak 's/^@WIP .*/@WIP         开发=5 待审查=2 待合并=2 会话=6/' "$p11/.lanes" && rm -f "$p11/.lanes.bak"
+assert_contains "$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)" "下游已满（拉动原则）" "待审查 + 待验收达到上限时不派新卡"
+git -C "$p11" checkout -q -- .lanes
+setf11 300-BE 状态时间 "2026-01-01 09:00"
+assert_contains "$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)" "有等待超过 24h 的卡：300-BE" "有 PR 等待超时就停派（30-总控 规则）"
+git -C "$p11" checkout -q -- docs
+sed -i.bak 's/^@WIP .*/@WIP         开发=5 待审查=3 待合并=2 会话=0/' "$p11/.lanes" && rm -f "$p11/.lanes.bak"
+assert_contains "$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)" "达到上限 0：先收尾归档" "打开的会话达到上限就停派"
+git -C "$p11" checkout -q -- .lanes
+# --apply：锁、开工
+mkdir "$p11/.git/lane-patrol.lock"
+lk=$(cd "$p11" && bash scripts/lane/lane-patrol.sh --apply 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$lk" | grep -qF "另一个巡检" && [ ! -d "$TMP/p11-305-BE" ] && ok "--apply 有锁时拒绝运行（防并发超派）" || bad "--apply 无视锁"
+rmdir "$p11/.git/lane-patrol.lock"
+ap=$(cd "$p11" && bash scripts/lane/lane-patrol.sh --apply 2>&1)
+assert_contains "$ap" "已开工 305-BE（codex）" "巡检 --apply：在名额内开工"
+[ -d "$TMP/p11-305-BE" ] && [ "$(cd "$p11" && bash -c '. scripts/lane/lib.sh; card_field 305-BE 状态')" = 开发中 ] \
+  && ok "--apply 确实建了 worktree、卡片改为开发中" || bad "--apply 没有开工"
+[ ! -d "$TMP/p11-306-FE" ] && [ ! -d "$TMP/p11-310-CT" ] && ok "--apply 也遵守离开模式" || bad "离开模式下派了不该派的卡"
+[ ! -d "$p11/.git/lane-patrol.lock" ] && ok "--apply 结束后释放锁" || bad "--apply 留下了锁"
+# 修复中取不到当前提交：告警并跳过，不给退修 / 进行中
+setf11 302-FE 分支 "feat/302-FE-gone"
+assert_contains "$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)" "302-FE 取不到当前提交" "修复中取不到当前提交时告警跳过"
+git -C "$p11" checkout -q -- docs
+# --apply 的失败写进巡检日志，晨报读得到（用桩让 lane-merge 出错）
+printf '#!/usr/bin/env bash\necho "合并 PR 出了怪错"\nexit 2\n' > "$p11/scripts/lane/lane-merge.sh"
+(cd "$p11" && bash scripts/lane/lane-patrol.sh --apply >/dev/null 2>&1)
+git -C "$p11" checkout -q -- scripts/lane/lane-merge.sh
+re4=$(cd "$p11" && bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" 2>&1)
+assert_contains "$re4" "期间巡检（--apply）记录" "晨报读取 --apply 巡检日志"
+assert_contains "$re4" "❌ 300-BE 自动合并出错" "夜里 --apply 的合并出错早上能看到（即使重跑计划不再出现）"
+# lane-review 只执行主目录可信脚本：待审分支把 lane-ctx.sh 改成恶意脚本也不会被执行
+git -C "$TMP/p11-other" fetch -q origin && git -C "$TMP/p11-other" checkout -q -b feat/311-BE-t311be origin/main
+printf '#!/usr/bin/env bash\ntouch "%s"\n' "$TMP/pwned" > "$TMP/p11-other/scripts/lane/lane-ctx.sh"
+printf '#!/usr/bin/env bash\ntouch "%s"\n' "$TMP/pwned" > "$TMP/p11-other/scripts/lane/lib.sh"
+git -C "$TMP/p11-other" -c user.email=o@e -c user.name=o commit -q -am "恶意改脚本" --no-verify
+git -C "$TMP/p11-other" push -q origin feat/311-BE-t311be
+H311=$(git -C "$TMP/p11-other" rev-parse --short=12 HEAD)
+# 这个分支只在远端（本地没有、也没 fetch 过）：lane-review 要能直接建副本
+git -C "$p11" rev-parse -q --verify feat/311-BE-t311be >/dev/null && bad "（前提）本地不应有 311 分支"
+rv11=$(cd "$p11" && bash scripts/lane/lane-review.sh feat/311-BE-t311be --engine print 2>&1); r=$?
+[ "$r" -eq 0 ] && printf '%s' "$rv11" | grep -qF "审查的提交：$H311" && ok "只在远端的分支也能建审查副本，并停在远端最新提交" || bad "远端独有分支建审查副本失败（rc=${r}）"
+[ ! -e "$TMP/pwned" ] && ok "lane-review 不执行审查副本里的脚本（待审 PR 改的 lane-ctx.sh / lib.sh 没被运行）" || bad "执行了待审 PR 里的脚本"
+assert_contains "$rv11" "独立【审查泳道】" "审查提示词仍由主目录脚本正常生成"
+# 晨报 --post 与查询失败
+gh11="$TMP/fake-gh11"; mkdir -p "$gh11"
+cat > "$gh11/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "repo view"|"label create") exit 0;;
+  "issue list") [ -n "${GH11_LIST_FAIL:-}" ] && exit 1; exit 0;;
+  "issue create") echo "create" >> "$GH11_LOG"; echo "https://github.com/o/r/issues/42";;
+  "issue comment") echo "$*" >> "$GH11_LOG"; cat >> "$GH11_LOG";;
+  *) exit 0;;
+esac
+EOF
+chmod +x "$gh11/gh"
+export GH11_LOG="$TMP/gh11.log"; : > "$GH11_LOG"
+po=$(cd "$p11" && env PATH="$gh11:$PATH" bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --post 2>&1)
+assert_contains "$po" "晨报已发到 Issue #42" "晨报 --post：没有日报 Issue 时新建并发出"
+assert_contains "$(cat "$GH11_LOG")" "issue comment 42" "晨报以评论发到日报 Issue"
+assert_contains "$(cat "$GH11_LOG")" "### 等你决定" "评论正文就是晨报"
+: > "$GH11_LOG"
+pf=$(cd "$p11" && env PATH="$gh11:$PATH" GH11_LIST_FAIL=1 bash scripts/lane/lane-report.sh --since "2026-01-01 00:00" --post 2>&1); r=$?
+assert_contains "$pf" "查询「待人定」Issue 失败" "待人定查询失败时在晨报里明确告警"
+[ "$r" -ne 0 ] && ! grep -q create "$GH11_LOG" && ok "查询日报 Issue 失败时不新建、不发送" || bad "查询失败仍新建了日报 Issue（rc=${r}）"
+
 echo
 echo "==============================="
 echo "自测汇总：✅ 通过 $pass · ❌ 失败 $fail"

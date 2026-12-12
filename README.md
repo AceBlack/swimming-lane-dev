@@ -102,6 +102,8 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 | `scripts/lane/lane-check.sh [--staged]` | 会话 / 钩子 / CI | 泳道隔离、敏感文件、只增迁移与交接归属检查 |
 | `scripts/lane/lane-review.sh <PR\|分支>` | 总控 / Skill | 跨模型只读审查派发器（支持 `--engine auto\|codex\|claude\|gemini\|print`、`--prompt-only`、`--post`） |
 | `scripts/lane/lane-status.sh <卡号> <状态>` | 总控 | 更新任务卡状态与字段 |
+| `scripts/lane/lane-patrol.sh [--apply]` | 总控 / 定时任务 | 巡检：按拉动顺序列出下一步，`--apply` 时自动合并与开工 |
+| `scripts/lane/lane-report.sh [--post]` | 总控 / 定时任务 | 晨报，可发到「总控日报」Issue |
 | `scripts/lane/lane-merge.sh <卡号>` | 总控 | 低风险卡自动合并：硬条件全满足才合并，`@自动合并` 控制 off / dry-run / on |
 | `scripts/lane/lane-done.sh <卡号>` | 总控 | PR 合并后清理开发/审查/验收 worktree、分支与测试库，解锁下游卡 |
 
@@ -118,7 +120,8 @@ presets/                        多技术栈 .lanes 预设（fullstack.lanes / b
   00-总览.md                    原则、全流程与门禁（G0~G4）、泳道、命名、三层权限
   10-需求.md                    需求泳道：PRD 写法、REQ/AC 编号、G0
   20-拆分.md                    架构 → 契约 → 拆卡、DoR、热点文件约定、G1
-  30-总控.md                    绿地启动、存量接入、派卡节奏、跨模型审查、会话管理
+  30-总控.md                    绿地启动、存量接入、派卡节奏、授权包、自动合并、跨模型审查、会话管理
+  35-无人值守.md                夜间巡检与晨报：定时任务提示词、夜间铁律、启用顺序
   40-开发.md                    开发泳道：开工、TDD、DoD、修复、止损
   50-审查.md                    审查清单、结论分级、只读管道输出格式
   60-验收.md                    单卡 / 批次验收、证据留存、G4
@@ -140,5 +143,5 @@ archive/v1/                     v1 单文件版归档对照
 
 ## 依赖与自测
 
-- **运行依赖**：`bash`（兼容 macOS 自带 bash 3.2）、`git ≥ 2.20`；`gh` 可选（无 GitHub 时自动降级，支持按分支名审查/验收）；`lane-guard.sh` 优先使用 `python3` / `jq` 解析钩子 JSON；测试库功能可选 `mysql` / `psql`。
+- **运行依赖**：`bash`（兼容 macOS 自带 bash 3.2）、`git ≥ 2.29`（只读评估用到 `fetch --no-write-fetch-head`）；`gh` 可选（无 GitHub 时自动降级，支持按分支名审查/验收）；`lane-guard.sh` 优先使用 `python3` / `jq` 解析钩子 JSON；测试库功能可选 `mysql` / `psql`。
 - **运行自测**：修改标准包脚本后运行 `./test.sh` 验证完整生命周期回归。

@@ -30,9 +30,13 @@ case "$mode" in
 esac
 
 # 同一仓库同时只跑一个 lane-merge，避免并发超出当日限额或交叉合并
-lock="$(git rev-parse --git-common-dir)/lane-merge.lock"
-mkdir "$lock" 2>/dev/null || die "另一个 lane-merge.sh 正在运行（锁：${lock}）；确认没有在跑后可删除该目录"
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+# dry-run 只读评估，不加锁；拉取一律进本进程的临时引用（priv_fetch），不写 FETCH_HEAD、不动远端跟踪分支
+lock=""
+if [ "$dry" = 0 ]; then
+  lock="$(git rev-parse --git-common-dir)/lane-merge.lock"
+  mkdir "$lock" 2>/dev/null || die "另一个 lane-merge.sh 正在运行（锁：${lock}）；确认没有在跑后可删除该目录"
+fi
+trap 'priv_cleanup; [ -n "$lock" ] && rmdir "$lock" 2>/dev/null' EXIT
 
 fails=0
 pass() { echo "✅ $*"; }
@@ -123,11 +127,11 @@ else
 
     # 改动文件：在本地按 head 提交算，改名的新旧两个路径都核对；文件数必须与 GitHub 一致
     if [ -n "$head" ]; then
-      if git fetch -q "$REMOTE" "pull/$pr/head" 2>/dev/null && [ "$(git rev-parse FETCH_HEAD 2>/dev/null)" = "$head" ] \
-         && git fetch -q "$REMOTE" "$MAIN_BRANCH" 2>/dev/null; then
+      r_pr=$(priv_fetch "pull/$pr/head" pr); r_main=$(priv_fetch "$MAIN_BRANCH" main)
+      if [ -n "$r_pr" ] && [ -n "$r_main" ] && [ "$(git rev-parse "$r_pr" 2>/dev/null)" = "$head" ]; then
         # -z：路径原样输出（含制表符、引号、反斜杠也不加引号）；改名 / 复制条目带新旧两个路径
         nsf=$(mktemp)
-        git diff -z --name-status -M "$REMOTE/$MAIN_BRANCH...$head" > "$nsf" 2>/dev/null; nrc=$?
+        git diff -z --name-status -M "$r_main...$head" > "$nsf" 2>/dev/null; nrc=$?
         hi="$(cfg 高风险路径) $(rule '!只增')"; hits=""; cnt=0
         if [ "$nrc" -eq 0 ]; then
           while IFS= read -r -d '' s; do
@@ -161,7 +165,7 @@ per_day=$(kv "$(cfg 自动合并上限 '行数=400 每日=5')" 每日); per_day=
 today_d=$(date '+%Y-%m-%d')
 count_ref=""
 if git remote | grep -qx "$REMOTE"; then
-  git fetch -q "$REMOTE" "$MAIN_BRANCH" 2>/dev/null && count_ref=$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)
+  r_cnt=$(priv_fetch "$MAIN_BRANCH" count) && count_ref=$(git rev-parse -q --verify "$r_cnt" 2>/dev/null)
   [ -z "$count_ref" ] && miss "刷新 $REMOTE/$MAIN_BRANCH 失败，无法确认今日已自动合并数"
 else
   count_ref=$(git rev-parse -q --verify "$MAIN_BRANCH" 2>/dev/null) || miss "找不到主分支 $MAIN_BRANCH"
