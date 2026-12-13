@@ -92,7 +92,9 @@
 - [x] P1 前置验证（人）：T2 通过；Agent HUD 派审到 Codex 通过（十余轮复审）；自托管 runner macmini-ci 在线、近 6 次 CI 成功；T1 不通过（见上，待确认夜间派发）
 - [x] P2 切换（2026-12-13）：#276 合并（1376441，CI 6 项全绿含 lane · 泳道隔离）；切换 worktree 与分支已清；健康检查全绿；总控主目录直推看板 fa17cbd 成功（GitHub 提示绕过规则，pre-commit 越界 0），主目录暂存 server/ 文件被直推规则拦下
   - 物业分支保护快照（2026-12-13，切换前）：经典保护，无规则集；必需检查 接口定义 / 数据库 / 后端 / 前端（strict=true）；要求 PR、审批数 0；enforce_admins=false（管理员可绕过，owner 已能直推，无需另开绕过）；禁强推、禁删除；无线性历史、无推送限制。回退时按此核对
-- [ ] 第 9 步④：首张 v3 卡（268）由新总控会话写好后 `lane-status.sh 268 就绪 --commit`，核对提交带四行尾行、过 commit-msg，推上 main 再 `lane-new.sh` 开工
+- [x] 第 9 步④：首卡 268 由新总控 `lane-status --commit` 提交（c18a6c3 就绪、d81ab4f 开发中），四行尾行齐全、过 commit-msg、直推 main
+- [ ] P3 试运行进行中（2026-12-13 起）：268（审批页展开非 OA 单据内容）已开工，PR #277 审查中
+  - 新发现（物业总控交接 docs/交接记录/总控/2026-12-12.md）：① Agent HUD `start_session` 只能在用过的文件夹开会话（当前只有物业主目录、标准包），新 worktree 被拒，268 开发会话由人手动开；② T1 复现：新 worktree 首次打开必弹信任框。两者叠加，夜间无人值守派卡走不通，P4 开夜间巡检前必须解决（方向：HUD startFolders 加 worktree 上级目录并看信任是否按上级生效；或 `@worktree` 改 `.claude/worktrees/{卡号}` 看能否沿用主目录信任）
 - [ ] P3 试运行 → P4 评估后放开 → P5 清理
 
 ## 待实现（v3，见 plan.md）
