@@ -288,10 +288,16 @@ ctx_rev=$(cd "$TMP/app-review-BE-01" && bash scripts/lane/lane-ctx.sh)
 assert_contains "$ctx_rev" "git diff origin/main...HEAD" "分支审查模式给出 git diff 指引"
 
 echo; echo "== 6b. lane-review.sh 跨模型审查派发器与 SKILL.md 校验 =="
-# 复用已存在的审查 worktree 输出纯提示词（供 Agent HUD start_session 转发）
+# 复用已存在的审查 worktree 输出纯提示词（供 Agent HUD send_message 转发）
 rev_prompt=$(cd "$repo" && bash scripts/lane/lane-review.sh feat/BE-01-user-bind --prompt-only)
 assert_contains "$rev_prompt" "独立【审查泳道】" "lane-review --prompt-only 复用 worktree 并生成审查提示词"
 assert_contains "$rev_prompt" "REQ-001" "lane-review 提示词包含需求原文"
+rev_print=$(cd "$repo" && bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine print 2>&1)
+rev_head=$(printf '%s\n' "$rev_print" | sed '/^----/,$d'); rev_body=$(printf '%s\n' "$rev_print" | sed '1,/^----/d')
+assert_contains "$rev_head" "建议审查代理：" "lane-review --engine print 分隔线前给出建议审查代理"
+assert_contains "$rev_head" "审查的提交：" "lane-review --engine print 分隔线前给出审查的提交"
+assert_contains "$rev_head" "只读 worktree：" "lane-review --engine print 分隔线前给出只读 worktree 路径"
+assert_eq "$rev_body" "$rev_prompt" "lane-review --engine print 分隔线后与 --prompt-only 正文逐字一致"
 
 # 构造模拟 codex / claude CLI，验证 auto 引擎避开当前/开发代理
 fake_bin="$TMP/fake-bin"

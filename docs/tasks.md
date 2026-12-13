@@ -4,6 +4,54 @@
 - [x] T1 信任继承：在 `Wis-property` 主目录开会话并信任（当前为未信任），再 `lane-new.sh` 新建一张卡，看新 worktree 是否还弹信任框。
   - 结论（2026-12-12，桌面端）：**不通过**，主目录与新 worktree 都弹信任框，信任不继承。缓解：总控用 start_session 开 263～267 五个会话未被卡；待确认夜间经 Agent HUD 派发是否会卡在信任框。
   - 仍弹 → 评估把 `@worktree` 改为 `.claude/worktrees/{卡号}`（需 .gitignore，并确认构建/测试工具不扫嵌套 worktree）。
+  - **调研结论（2026-12-12；裁决 2026-12-13：暂缓，见 plan.md D12，下面两节留作重启时的起点）**：无人值守开会话的阻碍在**桌面端与 Agent HUD**，不在 Claude Code CLI。推荐夜间改用 CLI 后台会话 `claude --bg`，`@worktree` 保持同级不变。
+    - 有两套信任检查，判断方式不同：
+      - CLI（`claude` / `--bg`）：官方文档（permissions「project allow rules and workspace trust」）写明，git 仓库内按**仓库根**记录信任，worktree 用**主检出的根**；存在 `~/.claude.json` 的 `projects["<路径>"].hasTrustDialogAccepted`；`-p` 不检查信任；`--bg` 未信任时报 `Workspace not trusted` 退出。没有预信任的命令行参数或环境变量，文档给的办法是直接写这个字段。仓库外的目录：信任覆盖其子目录，但不覆盖嵌套的 git 仓库。
+      - 桌面端 Code 标签页：在选择工作目录时自己弹框（官方文档没写）。从 `~/.claude.json` 看，它给每个 worktree 单独记了 `Wis-property-225…268: true`；上级 `Property`、主检出 `Wis-property` 早已为 true，268 照样弹框。由此推断：桌面端按 worktree 自己的路径判断，不回溯上级目录，也不认主检出。桌面端查表函数 `app.asar` 只做精确键匹配；键怎么归一化在编译后的字节码里，看不到。
+    - 实测 1：临时目录 + 隔离的 `CLAUDE_CONFIG_DIR`，CLI 2.1.345，用 expect 驱动。未信任的 repo 弹框；接受后 `repo/sub`、嵌套的 `repo/.claude/worktrees/c1`、**同级的 `repo-c2`** 都不弹框；非 git 目录 `plain/child` 弹框。`claude --bg` 在 `repo-c2` 直接起来，在 `plain/child` 报 `Workspace not trusted`。
+    - 实测 2（真实配置）：在标准包建临时同级 worktree `SwimmingLaneDev-bgprobe`，运行 `claude --bg -n bg-trust-probe "…"`。**没弹信任框**，直接走到调用模型那一步；`~/.claude.json` 没有为它新增记录，说明信任沿用了主检出。卡在 `Not logged in · Please run /login`：桌面端会话的凭据由桌面端注入，独立 CLI 要单独登录一次。探针会话、worktree、分支已清理。
+    - Agent HUD：`startFolders.claude` 取自桌面端的「最近文件夹」（268 被人手动开过后已自动出现），再加上 HUD 设置里的 `agentStartFolders` 列表（当前为空）。工具说明只说"列在设置里的文件夹"，没看到支持上级目录或通配；而且新 worktree 在 HUD 里排在桌面端信任框之前被拦。所以走 HUD，每张新卡都要人点一次。
+    - 桌面端自己的 `start_session`（带 `cwd`）能开同级 worktree：12-11 的 247、248，12-13 03:04 的 263～267 都成功，没被信任框卡住。但它**在自动事件、其他会话消息触发的回合里一律拒绝**（12-13 02:31 开 263～267 被拒，原文 "Start sessions only on the user's own words"）；改成提案卡又**不能带文件夹**。所以夜间巡检用不了，只适合人在场时由总控派。
+    - `.claude/worktrees/{卡号}` 方案：对 CLI 多余，同级本来就能继承。对桌面端和 HUD 不能确认有效：桌面端判断方式未知，HUD 白名单仍要逐个加。构建工具方面风险小：物业的 Maven 根在 `server/`，Vite / Playwright 根在 `web/`，都不会扫到仓库根下的 `.claude/worktrees/`。但主目录里的全仓 grep、IDE 索引会看到重复代码，`git clean -x` 等操作也要多留神。不推荐为此迁移。
+    - 推荐方案（待裁决）：
+      1. 夜间「已开工」且无会话的卡，由总控在主目录用 Bash 运行 `cd <卡 worktree> && claude --bg -n "<卡标题>" --permission-mode auto "开工"`，代替 HUD `start_session`；HUD 派审到 Codex（`folder=""`）不变。
+      2. 一次性准备（需人）：装独立的 `claude` CLI 并登录（`claude /login` 或 `claude setup-token`）。桌面端自带的 CLI 路径带版本号和哈希，不能写进脚本。确认物业主检出在 `~/.claude.json` 中为已信任（现在已是 true）。
+      3. 上线前还要人在真实环境验一项：登录后的 `--bg` 会话能否被 HUD `list_sessions` 看到并且可达（HUD 插件是用户级的，理论上会加载），`send_message`「退修」能否送达；auto mode 在 `--bg` 下是否生效（隔离环境里显示 `auto mode on`）。
+    - 改动面（裁决后再做）：`template/.lanes` 的 `@worktree` 不改；`lane-new.sh` 第 251 行的派发提示加一行 `claude --bg` 写法（或新增 `--start` 选项，直接后台起会话）；`lane-health.sh` 可加两项检查：主检出已信任（读 `~/.claude.json`）、`claude` CLI 在 PATH 上且已登录；`标准/35-无人值守.md` 第 25 行前提改为「CLI 已登录、主检出已信任」，第 56 行「不存在 → 经 HUD start_session」改为 `claude --bg`；物业仓库无需改动。
+  - **固定槽位实测（2026-12-13，物业 `Wis-property-lane1`，detached 在 origin/main；未建分支、未提交，测完已删）**：
+    - 结论：槽位路径固定后，**Codex 经 HUD 派进槽位能用**，删了重建和原地换提交两个变体都通过。**Claude 经 HUD 派发被一个与槽位无关的问题挡住**：HUD 派出去的 Claude 会话都报 `Not logged in`，往老文件夹派也一样。固定槽位解决了白名单和信任问题，解决不了这个。
+    - ① 首次：人在桌面端开了一次 lane1 会话（`只回复收到`），在 Codex 里建了 lane1 项目。
+      - Claude：`~/.claude.json` **没有**记下 lane1（人是否看到信任框未问到）。
+      - **HUD 和桌面端「最近文件夹」只看没归档的会话**：人归档那个会话后，lane1 同时从 HUD `startFolders.claude` 和桌面端 `list_start_targets` 里消失；恢复归档后立即回来。268、accept-277 留在列表里，也是因为它们有没归档的会话。
+      - Codex：`~/.codex/config.toml` 写入 `[projects."…/Wis-property-lane1"] trust_level = "trusted"`，`state_5.sqlite` 的 projects 表和 project_roots 表也有记录，lane1 进了 HUD 的 `startFolders.codex`。人做这一步之前，HUD 派 Codex 进 lane1 被拒："不是这个客户端在这台电脑上用过的文件夹"。
+    - ② 变体 A「删了重建」：`git worktree remove` 之后，lane1 同时从 HUD 的 Claude、Codex 两个列表消失（HUD 会过滤掉不存在的目录），会话条目还在；Codex 的信任记录还在。原路径 `worktree add --detach` 重建后，HUD 列表马上恢复。
+      - HUD `start_session(client=codex)` 送达，回复「收到」。
+      - HUD `start_session(client=claude)` 送达，桌面端有会话记录，进程跑到了调用模型那一步，没被信任框卡住。但会话记录显示入口为 `cli`、`credential: none`，回复 `Not logged in · Please run /login`。
+    - ③ 变体 B「留着换提交」：lane1 原地 `git switch --detach origin/main~3`，结果与 A 相同：Codex 回复「收到」，Claude 报 `Not logged in`。
+      - 对照：HUD 派 Claude 到标准包主目录（老文件夹）也是入口 `cli`、`credential: none`、`Not logged in`。人手动开的会话（268、accept-277、lane1 首次那个）都是入口 `claude-desktop`、`credential: login`。按桌面端的会话记录，这是 HUD 第一次派 Claude 开发会话（以前开发会话都走桌面端自己的 `start_session`），所以 HUD 派 Claude 一直有这个问题，只是之前没触发。
+    - ④ Codex：信任按路径记在 `config.toml`，首次要人在 Codex 里建一次项目；之后 HUD 派发不用人，删了重建也不用人。权限默认 `auto`，测试中没有确认提示。
+    - ⑤ 记忆和会话记录：
+      - Claude 自动记忆**本来就所有 worktree 共用**主检出的 `~/.claude/projects/-Users-apex-AiStudio-Property-Wis-property/memory`（263、268 的会话记录都读写这个路径），跟用不用槽位无关，不用为换卡清理。
+      - 会话记录按路径存（`~/.claude/projects/<路径编码>/`），同一个槽位换卡后，前后几张卡的会话记录都落进同一个目录。HUD `list_sessions` 的 project 字段是槽位路径，35-无人值守第 47 行「按 worktree 找各卡的会话」会认错卡，要改成按标题里的卡号找；旧卡会话在 `lane-done` 时由人归档或标记。
+      - Codex 的会话记录按日期存在 `~/.codex/sessions`，按 cwd 关联，问题一样。
+    - 变体推荐：**A（删了重建）**。
+      - 现有 `lane-done.sh` 的安全删除（包括子模块核对）可以直接复用；重建出来的目录是干净的，不会带上一张卡的构建产物和 `.lane`；HUD 列表和 Codex 信任都不受影响。
+      - B 要额外清理：`server/**/target`、`.flattened-pom.xml`、`server/logs`（`web/node_modules` 1.1G 可以留着复用）。`.lane`、`.claude/settings.local.json` 记的是本卡的可改范围、端口、测试库、代理，换卡必须重写，`lane-new.sh --here` 能写。B 的风险是上一张卡的忽略文件和未跟踪文件留下来，污染下一张卡，而且 `git switch` 遇到冲突会停。
+      - A 唯一的前提：槽位里得一直有一个没归档的 Claude 会话，否则 lane1 会掉出 HUD 列表。
+    - 改动面（裁决后再做；前提是 HUD 派 Claude 的登录问题先解决，或开发会话改用 `claude --bg`）：
+      - `@worktree`：占位符从 `{卡号}` 改为 `{槽位}`，例如 `../{仓库}-{槽位}`；`.lanes` 新增 `@槽位 开发=lane1..lane5 审查=review1..review2 验收=accept`。
+      - `lane-new.sh`：选第一个不存在的槽位目录建 worktree，写进卡片的 `worktree:` 字段；槽位全满即停，与 `@WIP` 对齐。
+      - `lane-done.sh`：删除逻辑不变，删了就算释放槽位。
+      - `lane-health.sh` / `lane-patrol.sh`：按槽位统计占用，检查每个槽位在 Codex 里已信任（`config.toml`）、有没归档的 Claude 会话。
+      - 物业 `@WIP 待审查=2` 对应 review1、review2 两个槽位；`开发=5` 对应 lane1..lane5；验收 1 个。审查当前经 HUD 用 `folder=""` 派 Codex，不进 worktree；如果要进 review 槽位，每个槽位在 Codex 里建一次项目。
+      - 首次准备（需人）：每个槽位在 Claude 桌面端开一个会话（不归档）、在 Codex 里建一次项目。
+    - 待人确认：
+      - HUD 派 Claude 报 `Not logged in`，是不是在桌面端打开那个会话重发一次就能恢复？（未测；要报给 Agent HUD 作者或查它的设置。）
+      - 人首次开 lane1 时有没有弹桌面端信任框。
+    - 留下的测试痕迹（需人清理）：
+      - 桌面端侧边栏 4 个会话：`只回复收到`（lane1，人开的），3 个标题以 `[Agent HUD · 来自 Claude Code` 开头的探针会话（lane1 ×2、标准包 ×1）。
+      - Codex 里 lane1 项目下的 3 个线程。
+      - `~/.codex/config.toml` 里 lane1 的信任条目。
 - [x] T2 第②层守卫是否生效：在任一现有 worktree 会话跑 `/status`，看加载的是 worktree 自己的 `.claude/settings.local.json` 还是主仓库的。官方文档称 worktree 读主仓库根的文件；若属实，per-worktree 的 deny 与 lane-guard 钩子失效。
   - 结论（2026-12-12，桌面端 auto 模式）：**通过**。在物业探针 worktree（主目录无 `.claude`）里，worktree 自己的 PreToolUse 钩子拦下 Write，deny 规则也拒绝了写 deny-probe.txt。`/status` 桌面端不可用，改用实际写文件验证。
 
@@ -89,12 +137,14 @@
 - [x] 方案 B 第十轮复审：无必须修复。已按建议加固归属反例（预置本卡待确认记录，比对卡片原文、暂存区、记录）。test.sh 316/316
 - 遗留建议（未做，不影响正确性）：lane-done 非取消路径对同一 PR 会查询 2～3 次，可合并为一次四字段查询
 - [x] P2 前补：lane-done 删除带已初始化子模块的 worktree（物业 `prototype`；git 拒绝普通 remove）——整棵树含子模块干净、子模块提交已推送才 --force，否则保留。test.sh 330/330（Codex 五轮复审，第五轮无必须修复：从主树逐层核对 gitlink——已检出的仓库必须在本 worktree 的 modules 里、引用安全、工作区干净，未检出的目录必须为空（列不出不算空）；modules 下每个仓库的分支、标签、reflog、stash、外挂 worktree 都核对；强删前再查主树；检查—删除窗口降为建议）
-- [x] P1 前置验证（人）：T2 通过；Agent HUD 派审到 Codex 通过（十余轮复审）；自托管 runner macmini-ci 在线、近 6 次 CI 成功；T1 不通过（见上，待确认夜间派发）
+- [x] P1 前置验证（人）：T2 通过；Agent HUD 派审到 Codex 通过（十余轮复审）；自托管 runner macmini-ci 在线、近 6 次 CI 成功；T1 不通过（见上；无人值守已暂缓，D12；原待确认夜间派发）
 - [x] P2 切换（2026-12-13）：#276 合并（1376441，CI 6 项全绿含 lane · 泳道隔离）；切换 worktree 与分支已清；健康检查全绿；总控主目录直推看板 fa17cbd 成功（GitHub 提示绕过规则，pre-commit 越界 0），主目录暂存 server/ 文件被直推规则拦下
   - 物业分支保护快照（2026-12-13，切换前）：经典保护，无规则集；必需检查 接口定义 / 数据库 / 后端 / 前端（strict=true）；要求 PR、审批数 0；enforce_admins=false（管理员可绕过，owner 已能直推，无需另开绕过）；禁强推、禁删除；无线性历史、无推送限制。回退时按此核对
 - [x] 第 9 步④：首卡 268 由新总控 `lane-status --commit` 提交（c18a6c3 就绪、d81ab4f 开发中），四行尾行齐全、过 commit-msg、直推 main
+- [x] 决策 D12（2026-12-13）：无人值守暂缓，v3 目标收缩为硬隔离、总控减负降本、异构审查、低风险自动合并；派发改为人在场（plan.md D12；35-无人值守、30-总控、00-总览、README、SKILL、迁移文档已标注）。T1 下的 `claude --bg` 与固定槽位结论留作重启时的起点，不实施
 - [ ] P3 试运行进行中（2026-12-13 起）：268（审批页展开非 OA 单据内容）已开工，PR #277 审查中
-  - 新发现（物业总控交接 docs/交接记录/总控/2026-12-12.md）：① Agent HUD `start_session` 只能在用过的文件夹开会话（当前只有物业主目录、标准包），新 worktree 被拒，268 开发会话由人手动开；② T1 复现：新 worktree 首次打开必弹信任框。两者叠加，夜间无人值守派卡走不通，P4 开夜间巡检前必须解决（方向：HUD startFolders 加 worktree 上级目录并看信任是否按上级生效；或 `@worktree` 改 `.claude/worktrees/{卡号}` 看能否沿用主目录信任）
+  - 新发现（物业总控交接 docs/交接记录/总控/2026-12-12.md）：① Agent HUD `start_session` 只能在用过的文件夹开会话（当前只有物业主目录、标准包），新 worktree 被拒，268 开发会话由人手动开；② T1 复现：新 worktree 首次打开必弹信任框。两者叠加，夜间无人值守派卡走不通（历史发现；2026-12-13 决策 D12 暂缓无人值守，不再作为 P4 前提。原方向：HUD startFolders 加 worktree 上级目录并看信任是否按上级生效；或 `@worktree` 改 `.claude/worktrees/{卡号}` 看能否沿用主目录信任）
+- [ ] 物业 `docs/流程/` 副本同步 D12：下次 `install.sh --upgrade`（走 PR）前，物业已装的 30-总控 第四节"人不在时"仍写定时任务；升级前在物业总控交接写明"以 D12 为准，不建定时任务"
 - [ ] P3 试运行 → P4 评估后放开 → P5 清理
 
 ## 待实现（v3，见 plan.md）

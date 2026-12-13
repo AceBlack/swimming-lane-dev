@@ -7,7 +7,7 @@
 #   --engine <auto|codex|claude|gemini|print>  审查引擎（默认 auto：按 @审查矩阵 选与写代码代理不同的可用 CLI；无 CLI 时退化为 print）
 #   --model <模型名>                           传给 CLI 引擎的模型参数（可选）
 #   --post                                     若目标是 GitHub PR 号，自动把审查结论发到 PR 评论
-#   --prompt-only                              只输出纯提示词正文（便于通过 Agent HUD start_session 或其他 Agent 转发）
+#   --prompt-only                              只输出纯提示词正文（便于通过 Agent HUD send_message 发给常驻审查会话或其他 Agent 转发）
 # 环境变量：
 #   LANE_CURRENT_AGENT   卡片和 @泳道代理 都没指定代理时，当作写代码的代理（claude / codex / antigravity / gemini）
 . "$(dirname "$0")/lib.sh"
@@ -151,7 +151,7 @@ if [ "$chosen" = print ]; then
   echo "== 跨模型审查就绪（只读 worktree：${wt}）=="
   echo "建议审查代理：${pref_hint}（避开开发代理：${dev_agent}）"
   echo "审查的提交：${rev_sha}（审完写卡片：审查结论=${pref_hint} 🔴<n> 🟡<n> @${rev_sha}）"
-  echo "提示：若在 Antigravity / Claude Code 中接入了 Agent HUD MCP，可直接调用 start_session 派发给 ${pref_hint}；"
+  echo "提示：接入了 Agent HUD MCP 时，用 list_sessions 找 ${pref_hint} 的常驻会话，send_message 发提示词（写明上面的只读 worktree 路径）；"
   echo "      或将下方提示词发往独立审查会话。获取纯提示词可用：scripts/lane/lane-review.sh $target --prompt-only"
   echo "----------------------------------------"
   cat "$prompt_file"

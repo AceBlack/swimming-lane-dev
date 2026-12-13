@@ -94,7 +94,7 @@ for c in $L_rev; do
   if starts "$h" "$dsha"; then echo "- $c 审查进行中（${d}），等结论，不重复派"; continue; fi
   [ -n "$v" ] && note="（旧结论针对 ${vsha}，审后有新提交，需重新审）" || note=""
   [ -z "$h" ] && { echo "- ⚠️ $c 取不到审查目标（分支「$(card_field "$c" 分支)」在远端 / 本地都找不到），无法派审"; continue; }
-  echo "- 派审 $c → ${rv}${note}：lane-review.sh $(card_field "$c" 分支) --prompt-only，经 Agent HUD 派给 ${rv}；派出后按 lane-review 输出的「审查的提交」记录 lane-status.sh $c 待审查 \"审查派发=$rv @<审查的提交>\"（当前应为 @${h12}）"
+  echo "- 派审 $c → ${rv}${note}：lane-review.sh $(card_field "$c" 分支) --engine print，分隔线后的提示词经 Agent HUD send_message 发给 ${rv} 的常驻会话（写明只读 worktree 路径）；派出后按 lane-review 输出的「审查的提交」记录 lane-status.sh $c 待审查 \"审查派发=$rv @<审查的提交>\"（当前应为 @${h12}）"
   a_review=$((a_review+1))
 done
 [ -z "$L_rev" ] && echo "- 无"

@@ -248,7 +248,7 @@ title=$(card_field "$id" 标题)
 echo
 echo "下一步：在 $wt 用【${agent}】打开新会话，模型档位【$(card_tier "$id")】，流程【$(card_flow "$id")】（审查将交给 $(review_agent_for "$agent")）"
 echo "  桌面端：在 $agent 桌面端新建会话，工作目录选 ${wt}（不要让应用再另建 worktree）"
-echo "  总控派发：Agent HUD start_session(client=${agent}, folder=${wt}, text=\"开工\")"
+echo "  首次打开新 worktree 会弹「信任此文件夹」，需人点一次；Agent HUD start_session 只能用该客户端开过的文件夹（决策 D12）"
 echo "  会话标题：[$lane] $id $title"
 echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
 case "$agent" in

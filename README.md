@@ -20,10 +20,10 @@
 ### 3. 跨模型只读审查编排 & 大节点自动提示
 - **核心原则：绝不用写代码的同一个模型审自己的代码**（如 Claude 写 → Codex/Antigravity/Gemini 审；Antigravity 写 → Codex/Claude 审）。
 - **`lane-review.sh` 三通道自动衔接**：
-  - **Agent HUD MCP 跨客户端派发**：在 Antigravity / Claude Code 中直接通过 `start_session` 指派异构客户端（Codex / Claude / Antigravity / DeepSeek / Kimi）在只读 worktree 中审查并回收结论。
+  - **Agent HUD MCP 跨客户端派发**：`list_sessions` 找可达的常驻异构会话（Codex / Claude / Antigravity / DeepSeek / Kimi），`send_message` 发审查提示词（写明只读 worktree 的绝对路径）并回收结论；新 worktree 一般不在 HUD 可开会话的文件夹里，所以不靠 `start_session` 新开（决策 D12）。
   - **本机异构 CLI 一键执行**：`lane-review.sh <PR|分支> --engine auto [--post]` 自动避开当前开发代理调用异构 CLI（`codex` / `claude` / `gemini`）。
   - **人工会话兜底**：`--engine print` 输出只读 worktree 路径与最小审查提示词。
-- **大节点自动触发提示**（`.lanes` 配置 `@自动审查提示 G0 G1 G2 G4`）：到达 PRD 定稿、架构/契约冻结、单卡送审、批次发布前，或同一问题连修 2 轮未果时，Skill 自动提示是否立即指派异构模型独立审查。
+- **大节点审查**：G2 单卡送审按 `@自动派发`（默认 G2）直接派异构审查；`@自动审查提示`（默认 G0 G1 G4）在 PRD 定稿、架构/契约冻结、批次发布前，或同一问题连修 2 轮未果时，Skill 自动提示是否立即指派异构模型独立审查。
 
 ### 4. 一键接入、多技术栈预设与安全升级
 - **多技术栈预设**：内置 `split`（前后端分离）、`fullstack`（Next.js / Nuxt / Prisma 全栈单仓）、`backend`（Go / Python / Rust / Java 服务与 CLI）三套 `.lanes` 预设。
@@ -102,8 +102,8 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 | `scripts/lane/lane-check.sh [--staged]` | 会话 / 钩子 / CI | 泳道隔离、敏感文件、只增迁移与交接归属检查 |
 | `scripts/lane/lane-review.sh <PR\|分支>` | 总控 / Skill | 跨模型只读审查派发器（支持 `--engine auto\|codex\|claude\|gemini\|print`、`--prompt-only`、`--post`） |
 | `scripts/lane/lane-status.sh <卡号> <状态>` | 总控 | 更新任务卡状态与字段 |
-| `scripts/lane/lane-patrol.sh [--apply]` | 总控 / 定时任务 | 巡检：按拉动顺序列出下一步，`--apply` 时自动合并与开工 |
-| `scripts/lane/lane-report.sh [--post]` | 总控 / 定时任务 | 晨报，可发到「总控日报」Issue |
+| `scripts/lane/lane-patrol.sh [--apply]` | 总控（人在场手动；定时任务暂缓，D12） | 巡检：按拉动顺序列出下一步，`--apply` 时自动合并与开工 |
+| `scripts/lane/lane-report.sh [--post]` | 总控（人在场手动；定时任务暂缓，D12） | 晨报，可发到「总控日报」Issue |
 | `scripts/lane/lane-cost.sh [--since]` | 总控 | 按卡片「成本」汇总单卡成本（按代理 / 泳道 / 流程） |
 | `scripts/lane/lane-merge.sh <卡号>` | 总控 | 低风险卡自动合并：硬条件全满足才合并，`@自动合并` 控制 off / dry-run / on |
 | `scripts/lane/lane-done.sh <卡号>` | 总控 | PR 合并后清理开发/审查/验收 worktree、分支与测试库，解锁下游卡 |
@@ -122,7 +122,7 @@ presets/                        多技术栈 .lanes 预设（fullstack.lanes / b
   10-需求.md                    需求泳道：PRD 写法、REQ/AC 编号、G0
   20-拆分.md                    架构 → 契约 → 拆卡、DoR、热点文件约定、G1
   30-总控.md                    绿地启动、存量接入、派卡节奏、授权包、自动合并、跨模型审查、会话管理
-  35-无人值守.md                夜间巡检与晨报：定时任务提示词、夜间铁律、启用顺序
+  35-无人值守.md                夜间巡检与晨报（暂缓，见 docs/plan.md D12）
   40-开发.md                    开发泳道：开工、TDD、DoD、修复、止损
   50-审查.md                    审查清单、结论分级、只读管道输出格式
   60-验收.md                    单卡 / 批次验收、证据留存、G4
