@@ -90,6 +90,7 @@
 - 遗留建议（未做，不影响正确性）：lane-done 非取消路径对同一 PR 会查询 2～3 次，可合并为一次四字段查询
 - [x] P2 前补：lane-done 删除带已初始化子模块的 worktree（物业 `prototype`；git 拒绝普通 remove）——整棵树含子模块干净、子模块提交已推送才 --force，否则保留。test.sh 330/330（Codex 五轮复审，第五轮无必须修复：从主树逐层核对 gitlink——已检出的仓库必须在本 worktree 的 modules 里、引用安全、工作区干净，未检出的目录必须为空（列不出不算空）；modules 下每个仓库的分支、标签、reflog、stash、外挂 worktree 都核对；强删前再查主树；检查—删除窗口降为建议）
 - [x] P1 前置验证（人）：T2 通过；Agent HUD 派审到 Codex 通过（十余轮复审）；自托管 runner macmini-ci 在线、近 6 次 CI 成功；T1 不通过（见上，待确认夜间派发）
+- [ ] P2 切换：物业 W5 已全部合并，旧 worktree 已清；切换提交在 `chore/v3-cutover`（Codex 两轮复审，无必须修复），已开 PR，待 CI 与人合并 → 合并后按迁移文档第 9 步（记录保护设置再开绕过、直推看板验证、268 首卡）
 - [ ] P2 单个切换 PR（262 合并、无在途开发卡后）→ P3 试运行 → P4 评估后放开 → P5 清理
 
 ## 待实现（v3，见 plan.md）
