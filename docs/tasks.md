@@ -1,9 +1,11 @@
 # 待办与待验证
 
 ## 待验证（需人在真实环境操作）
-- [ ] T1 信任继承：在 `Wis-property` 主目录开会话并信任（当前为未信任），再 `lane-new.sh` 新建一张卡，看新 worktree 是否还弹信任框。
+- [x] T1 信任继承：在 `Wis-property` 主目录开会话并信任（当前为未信任），再 `lane-new.sh` 新建一张卡，看新 worktree 是否还弹信任框。
+  - 结论（2026-12-12，桌面端）：**不通过**，主目录与新 worktree 都弹信任框，信任不继承。缓解：总控用 start_session 开 263～267 五个会话未被卡；待确认夜间经 Agent HUD 派发是否会卡在信任框。
   - 仍弹 → 评估把 `@worktree` 改为 `.claude/worktrees/{卡号}`（需 .gitignore，并确认构建/测试工具不扫嵌套 worktree）。
-- [ ] T2 第②层守卫是否生效：在任一现有 worktree 会话跑 `/status`，看加载的是 worktree 自己的 `.claude/settings.local.json` 还是主仓库的。官方文档称 worktree 读主仓库根的文件；若属实，per-worktree 的 deny 与 lane-guard 钩子失效。
+- [x] T2 第②层守卫是否生效：在任一现有 worktree 会话跑 `/status`，看加载的是 worktree 自己的 `.claude/settings.local.json` 还是主仓库的。官方文档称 worktree 读主仓库根的文件；若属实，per-worktree 的 deny 与 lane-guard 钩子失效。
+  - 结论（2026-12-12，桌面端 auto 模式）：**通过**。在物业探针 worktree（主目录无 `.claude`）里，worktree 自己的 PreToolUse 钩子拦下 Write，deny 规则也拒绝了写 deny-probe.txt。`/status` 桌面端不可用，改用实际写文件验证。
 
 ## 进行中
 - [ ] T3 智慧物业自托管 runner（D11-1）：按 `docs/自托管runner部署.md` 部署；runner 注册需人在 GitHub 页面操作；`ci.yml` 的 `runs-on` 和 Redis 清理由运维卡提 PR。完成标准见该文档第八节验证清单。
@@ -86,7 +88,7 @@
 - [x] 方案 B 第九轮复审 1 条必须修复 + 2 条建议已处理：lane-done 在写卡、清理之前核对选中 PR 的归属（已合并、来源是卡片分支、目标是主分支），不符或查询失败即停；合并时的提交在同一次查询里取出，删分支时比对；PR 号用 [[ =~ ^[1-9][0-9]*$ ]] 校验，重复 --pr 拒绝。补来源分支错误、目标分支错误（HEAD / worktree / 待确认记录不变）、--pr 与待确认记录冲突、--cancel --merged、重复 --pr 用例。test.sh 316/316
 - [x] 方案 B 第十轮复审：无必须修复。已按建议加固归属反例（预置本卡待确认记录，比对卡片原文、暂存区、记录）。test.sh 316/316
 - 遗留建议（未做，不影响正确性）：lane-done 非取消路径对同一 PR 会查询 2～3 次，可合并为一次四字段查询
-- [ ] P1 前置验证（人）：T1、T2、Agent HUD 派审到 Codex、自托管 runner 运行正常
+- [x] P1 前置验证（人）：T2 通过；Agent HUD 派审到 Codex 通过（十余轮复审）；自托管 runner macmini-ci 在线、近 6 次 CI 成功；T1 不通过（见上，待确认夜间派发）
 - [ ] P2 单个切换 PR（262 合并、无在途开发卡后）→ P3 试运行 → P4 评估后放开 → P5 清理
 
 ## 待实现（v3，见 plan.md）
