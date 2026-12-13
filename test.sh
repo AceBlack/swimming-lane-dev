@@ -1245,6 +1245,89 @@ o=$(cd "$p14" && env PATH="$TMP/gh-closed:$PATH" bash scripts/lane/lane-done.sh 
 o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-11 --cancel --pr 15 2>&1); r=$?
 [ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "不能和 --merged / --pr 一起用" && ok "收尾：--cancel 与 --pr 冲突即停" || bad "冲突参数没拒绝（rc=${r}）"
 
+# 带已初始化子模块的开发 worktree：git 拒绝普通删除；整棵树干净且子模块提交已推送才 --force，否则保留
+sb="$TMP/p14-sub.git"; git init -q --bare -b main "$sb"; sbw="$TMP/p14-subw"; git init -q -b main "$sbw"
+git -C "$sbw" commit -q --allow-empty -m s && git -C "$sbw" push -q "$sb" main
+git -C "$p14" -c protocol.file.allow=always submodule add -q "$sb" proto >/dev/null 2>&1 && git -C "$p14" commit -q -m "chore: 子模块" --no-verify && git -C "$p14" push -q origin main
+subinit() { git -C "$1" -c protocol.file.allow=always submodule update -q --init >/dev/null 2>&1 || bad "$1 子模块初始化失败"; }
+st14 BE-12 12; subinit "$TMP/p14-BE-12"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-12 --merged 2>&1); r=$?
+[ "$r" -eq 0 ] && [ ! -d "$TMP/p14-BE-12" ] && ok "收尾：带子模块的干净 worktree 能删除" || bad "带子模块的干净 worktree 没删掉（rc=${r}）：$o"
+st14 BE-13 13; subinit "$TMP/p14-BE-13"; echo x > "$TMP/p14-BE-13/proto/草稿.txt"
+git -C "$p14" config submodule.proto.ignore all
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-13 --merged 2>&1); r=$?
+git -C "$p14" config --unset submodule.proto.ignore
+[ "$r" -ne 0 ] && [ -f "$TMP/p14-BE-13/proto/草稿.txt" ] && ok "收尾：子模块里有未跟踪文件（即使配置 ignore=all）不删除" || bad "子模块里的改动被删（rc=${r}）：$o"
+st14 BE-14 14; subinit "$TMP/p14-BE-14"
+git -C "$TMP/p14-BE-14/proto" commit -q --allow-empty -m 本地 && s14=$(git -C "$TMP/p14-BE-14/proto" rev-parse HEAD)
+git -C "$TMP/p14-BE-14" add proto && git -C "$TMP/p14-BE-14" commit -q -m "chore: 指针" --no-verify
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-14 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ "$(git -C "$TMP/p14-BE-14/proto" rev-parse HEAD 2>/dev/null)" = "$s14" ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交" \
+  && ok "收尾：子模块有没推送的提交时不删除" || bad "子模块未推送的提交被删（rc=${r}）：$o"
+# 子模块本地分支有未推送提交、HEAD 切回已推送的 detached：不删
+st14 BE-15 15; subinit "$TMP/p14-BE-15"; sm15="$TMP/p14-BE-15/proto"
+git -C "$sm15" checkout -q -b 本地分支 && git -C "$sm15" commit -q --allow-empty -m 草稿 && s15=$(git -C "$sm15" rev-parse HEAD) && git -C "$sm15" checkout -q --detach origin/main
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-15 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && [ "$(git -C "$sm15" rev-parse 本地分支 2>/dev/null)" = "$s15" ] && ok "收尾：子模块本地分支有未推送提交（HEAD 已切回）不删除" || bad "子模块本地分支提交被删（rc=${r}）：$o"
+# deinit 后子模块仓库仍在、里面有未推送提交：不删
+st14 BE-16 16; subinit "$TMP/p14-BE-16"; git -C "$TMP/p14-BE-16/proto" branch 留存 && git -C "$TMP/p14-BE-16/proto" checkout -q 留存 && git -C "$TMP/p14-BE-16/proto" commit -q --allow-empty -m 草稿 && git -C "$TMP/p14-BE-16/proto" checkout -q --detach origin/main
+s16=$(git -C "$TMP/p14-BE-16/proto" rev-parse 留存); git -C "$TMP/p14-BE-16" submodule deinit -q --all >/dev/null 2>&1 || bad "BE-16 deinit 失败"
+l16=$(ls -A "$TMP/p14-BE-16/proto") && [ -z "$l16" ] || bad "BE-16 deinit 没有清空子模块工作区"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-16 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && git --git-dir="$(git -C "$TMP/p14-BE-16" rev-parse --path-format=absolute --git-path modules)/proto" cat-file -e "$s16" && ok "收尾：deinit 后残留的子模块仓库有未推送提交，不删除" || bad "deinit 残留仓库被删（rc=${r}）：$o"
+# 子模块自己配置 showUntrackedFiles=no：草稿仍被发现，不删
+st14 BE-17 17; subinit "$TMP/p14-BE-17"; git -C "$TMP/p14-BE-17/proto" config status.showUntrackedFiles no; echo x > "$TMP/p14-BE-17/proto/草稿.txt"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-17 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ "$(cat "$TMP/p14-BE-17/proto/草稿.txt" 2>/dev/null)" = x ] && ok "收尾：子模块配置隐藏未跟踪文件时仍不删除" || bad "子模块配置隐藏的草稿被删（rc=${r}）：$o"
+# 子模块没有任何远端跟踪分支：不删
+st14 BE-18 18; subinit "$TMP/p14-BE-18"; git -C "$TMP/p14-BE-18/proto" update-ref -d refs/remotes/origin/main; git -C "$TMP/p14-BE-18/proto" update-ref -d refs/remotes/origin/HEAD 2>/dev/null
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-18 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && [ -d "$TMP/p14-BE-18/proto" ] && ok "收尾：子模块没有远端跟踪分支时不删除" || bad "无远端引用仍删除（rc=${r}）：$o"
+# 子模块只有 stash（工作区已干净）：不删
+st14 BE-19 19; subinit "$TMP/p14-BE-19"; sm19="$TMP/p14-BE-19/proto"
+echo 草稿 > "$sm19/a.txt" && git -C "$sm19" add a.txt && git -C "$sm19" stash -q && s19=$(git -C "$sm19" rev-parse refs/stash)
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-19 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && [ "$(git -C "$sm19" rev-parse refs/stash 2>/dev/null)" = "$s19" ] \
+  && ok "收尾：子模块只有 stash 时不删除" || bad "子模块 stash 被删（rc=${r}）：$o"
+# detached HEAD 上的提交切走后只剩 reflog：不删
+st14 BE-20 20; subinit "$TMP/p14-BE-20"; sm20="$TMP/p14-BE-20/proto"
+git -C "$sm20" commit -q --allow-empty -m 草稿 && s20=$(git -C "$sm20" rev-parse HEAD) && git -C "$sm20" checkout -q --detach origin/main
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-20 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && git -C "$sm20" cat-file -e "$s20" \
+  && ok "收尾：子模块提交只剩 reflog 时不删除" || bad "只在 reflog 的提交被删（rc=${r}）：$o"
+# 子模块仓库还挂着别的 linked worktree：不删
+st14 BE-21 21; subinit "$TMP/p14-BE-21"; git -C "$TMP/p14-BE-21/proto" worktree add -q --detach "$TMP/p14-BE-21-外部" >/dev/null 2>&1
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-21 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && git -C "$TMP/p14-BE-21-外部" rev-parse HEAD >/dev/null 2>&1 \
+  && ok "收尾：子模块仓库还有别的 worktree 时不删除" || bad "共用子模块仓库被删（rc=${r}）：$o"
+# deinit 后的子模块工作区能进入但列不出内容：不当成空目录
+st14 BE-22 22; subinit "$TMP/p14-BE-22"; git -C "$TMP/p14-BE-22" submodule deinit -q --all >/dev/null 2>&1 || bad "BE-22 deinit 失败"
+chmod 111 "$TMP/p14-BE-22/proto"
+if find "$TMP/p14-BE-22/proto" -mindepth 1 -maxdepth 1 >/dev/null 2>&1; then
+  chmod 755 "$TMP/p14-BE-22/proto"; echo "ℹ️  跳过：当前用户仍能列出无读权限目录（特权环境）"; pass=$((pass+1))
+else
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-22 --merged 2>&1); r=$?
+chmod 755 "$TMP/p14-BE-22/proto"
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "子模块有没推送的提交或未提交改动" && [ -d "$TMP/p14-BE-22/proto" ] \
+  && ok "收尾：子模块工作区列不出内容时不当成空、不删除" || bad "列目录失败被当成空（rc=${r}）：$o"
+fi
+# deinit 后有人往子模块目录放了文件：上层 status 看不到，仍不删除
+st14 BE-23 23; subinit "$TMP/p14-BE-23"; git -C "$TMP/p14-BE-23" submodule deinit -q --all >/dev/null 2>&1 || bad "BE-23 deinit 失败"
+echo 草稿 > "$TMP/p14-BE-23/proto/放错.txt"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-23 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ "$(cat "$TMP/p14-BE-23/proto/放错.txt" 2>/dev/null)" = 草稿 ] && ok "收尾：deinit 后子模块目录里的文件不被强删" || bad "deinit 后目录里的文件被删（rc=${r}）：$o"
+# deinit 后在原路径放了独立克隆（HEAD 对齐、另有未推送分支）：不删
+st14 BE-24 24; subinit "$TMP/p14-BE-24"; git -C "$TMP/p14-BE-24" submodule deinit -q --all >/dev/null 2>&1 || bad "BE-24 deinit 失败"
+rmdir "$TMP/p14-BE-24/proto" && git clone -q "$sb" "$TMP/p14-BE-24/proto" && git -C "$TMP/p14-BE-24/proto" branch 私有 && git -C "$TMP/p14-BE-24/proto" checkout -q 私有 \
+  && git -C "$TMP/p14-BE-24/proto" commit -q --allow-empty -m 草稿 && s24=$(git -C "$TMP/p14-BE-24/proto" rev-parse HEAD) && git -C "$TMP/p14-BE-24/proto" checkout -q --detach origin/main || bad "BE-24 搭建失败"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-24 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ "$(git -C "$TMP/p14-BE-24/proto" rev-parse 私有 2>/dev/null)" = "$s24" ] && ok "收尾：子模块路径是外来独立克隆时不删除" || bad "独立克隆被删（rc=${r}）：$o"
+# deinit 后子模块目录里只有一个名为换行的文件：不当成空
+st14 BE-25 25; subinit "$TMP/p14-BE-25"; git -C "$TMP/p14-BE-25" submodule deinit -q --all >/dev/null 2>&1 || bad "BE-25 deinit 失败"
+nl25="$TMP/p14-BE-25/proto/$(printf '\n_')"; nl25=${nl25%_}; echo x > "$nl25"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-25 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ -f "$nl25" ] && ok "收尾：只有换行名文件的子模块目录不当成空" || bad "换行名文件被删（rc=${r}）：$o"
+
 echo
 echo "==============================="
 echo "自测汇总：✅ 通过 $pass · ❌ 失败 $fail"

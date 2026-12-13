@@ -96,10 +96,65 @@ fi
 
 # 开工时生成的 .lane、.claude/settings.local.json 由 info/exclude 忽略（lane_exclude），不算改动，普通 remove 会一并删掉；不挪动任何文件
 lane_exclude || die "写 info/exclude 失败"
-# wt_dirty <目录>：有任何未提交改动（含未跟踪文件）返回 0；git status 失败也算脏（不删）
+# wt_dirty <目录>：有任何未提交改动（含未跟踪文件、子模块里的改动）返回 0；git status 失败也算脏（不删）
 wt_dirty() {
-  local s; s=$(git -C "$1" -c core.quotepath=off status --porcelain -uall) || return 0
+  local s; s=$(git -C "$1" -c core.quotepath=off status --porcelain -uall --ignore-submodules=none) || return 0
   [ -n "$s" ]
+}
+# wt_has_sub <目录>：worktree 里有已初始化的子模块（其仓库在 .git/worktrees/<名>/modules，删 worktree 会一并删掉）
+wt_has_sub() {
+  local m; m=$(git -C "$1" rev-parse --path-format=absolute --git-path modules 2>/dev/null) && [ -d "$m" ]
+}
+# sub_risky <目录>：删 worktree 会连带删掉的子模块内容里有任何可能丢的东西返回 0（不删）；任何一步读不到也返回 0
+#   ① 从主树起逐层看索引里的子模块路径（gitlink）：
+#      已检出（有 .git）→ 它的仓库必须在本 worktree 的 modules 目录里（独立克隆等外来仓库即停），
+#        仓库引用要安全（③），工作区显式 status -uall --ignore-submodules=none 为空，再往里一层；
+#      未检出 → 目录不存在或为空（deinit 后放进去的文件上层 status 看不到）
+#   ② modules 下实际存在的每个仓库（含 deinit 后残留、未检出的）都按 ③ 查；一个都认不出就停
+#   ③ 仓库安全：HEAD、本地分支、标签、reflog 的提交都在远端跟踪分支上；没有 stash；没有挂别的 linked worktree
+dir_empty() { local o; [ -d "$1" ] && o=$(find "$1" -mindepth 1 -maxdepth 1 -print -quit) && [ -z "$o" ]; }   # 列不出来不算空
+repo_ok() {
+  local c
+  c=$(git --git-dir="$1" rev-list -n1 HEAD --branches --tags --reflog --not --remotes 2>/dev/null) && [ -z "$c" ] || return 1
+  git --git-dir="$1" rev-parse -q --verify refs/stash >/dev/null && return 1
+  if [ -e "$1/worktrees" ]; then dir_empty "$1/worktrees" || return 1; fi
+  return 0
+}
+# walk_links <工作区> <modules 目录>：①，全部安全返回 0
+walk_links() {
+  local tf e p g c t
+  tf=$(mktemp) || return 1
+  git -C "$1" ls-files -z --stage > "$tf" || { rm -f "$tf"; return 1; }
+  while IFS= read -r -d '' e; do
+    case "$e" in 160000\ *) ;; *) continue;; esac
+    p="$1/${e#*$'\t'}"
+    if [ -e "$p/.git" ]; then
+      g=$(git -C "$p" rev-parse --absolute-git-dir) && g=$(cd "$g" && pwd -P) || { rm -f "$tf"; return 1; }
+      case "$g" in "$2"/*) ;; *) rm -f "$tf"; return 1;; esac
+      t=$(git -C "$p" rev-parse --show-toplevel) && t=$(cd "$t" && pwd -P) && [ "$t" = "$(cd "$p" && pwd -P)" ] || { rm -f "$tf"; return 1; }
+      repo_ok "$g" || { rm -f "$tf"; return 1; }
+      c=$(git -C "$p" -c core.quotepath=off status --porcelain -uall --ignore-submodules=none) && [ -z "$c" ] || { rm -f "$tf"; return 1; }
+      walk_links "$p" "$2" || { rm -f "$tf"; return 1; }
+    elif [ -e "$p" ] || [ -L "$p" ]; then
+      dir_empty "$p" || { rm -f "$tf"; return 1; }
+    fi
+  done < "$tf"
+  rm -f "$tf"
+}
+sub_risky() {
+  local m tf d n=0
+  m=$(git -C "$1" rev-parse --path-format=absolute --git-path modules) && m=$(cd "$m" && pwd -P) || return 0
+  walk_links "$1" "$m" || return 0
+  tf=$(mktemp) || return 0
+  find "$m" -type f -name HEAD -print0 > "$tf" || { rm -f "$tf"; return 0; }
+  while IFS= read -r -d '' d; do
+    d=${d%/HEAD}; [ -d "$d/objects" ] || continue          # 跳过 logs/HEAD 这类非仓库目录
+    n=$((n+1))
+    repo_ok "$d" || { rm -f "$tf"; return 0; }
+  done < "$tf"
+  rm -f "$tf"
+  [ "$n" -gt 0 ] || return 0
+  return 1
 }
 # wt_is <目录> dev|ro：核对身份，任何一项读不到或对不上都返回 1（不删）
 #   dev：当前分支 == 卡片「分支」（非空），.lane 恰好一行 卡号=本卡
@@ -114,10 +169,20 @@ wt_is() {
     case "$(lane_get 泳道 "$w")" in 审查|验收) return 0;; *) return 1;; esac
   fi
 }
-# safe_remove <目录>：复核脏状态后普通 git worktree remove（不 --force）；失败原样保留
+# safe_remove <目录>：复核脏状态后删除；失败原样保留
+#   没有子模块：普通 git worktree remove（不 --force）
+#   有已初始化的子模块：git 一律拒绝普通删除，只能 --force（会连子模块的改动一起删）。
+#   所以先确认主树干净、每个会被删的子模块仓库都没有可能丢的东西（sub_risky），再 --force。
+#   核对与 --force 之间仍有极短窗口（普通 remove 同样有）；lane-done 在 PR 合并、开发会话结束后才运行
 safe_remove() {
   wt_dirty "$1" && { echo "⚠️  $1 有未提交改动（或读不到状态），没有删除"; return 1; }
-  git worktree remove "$1" || { echo "⚠️  删除 $1 失败（看上面 git 的提示），已原样保留"; return 1; }
+  if wt_has_sub "$1"; then
+    sub_risky "$1" && { echo "⚠️  $1 的子模块有没推送的提交或未提交改动（或读不到），没有删除"; return 1; }
+    wt_dirty "$1" && { echo "⚠️  $1 核对期间出现未提交改动，没有删除"; return 1; }   # 递归核对可能较久，强删前再看一次主树
+    git worktree remove --force "$1" || { echo "⚠️  删除 $1 失败（看上面 git 的提示），已原样保留"; return 1; }
+  else
+    git worktree remove "$1" || { echo "⚠️  删除 $1 失败（看上面 git 的提示），已原样保留"; return 1; }
+  fi
 }
 # 开发 worktree：身份对不上、有未提交改动就先停（在写卡片之前）
 if [ -d "$wt" ]; then
