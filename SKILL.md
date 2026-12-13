@@ -22,7 +22,7 @@ description: >-
 | **接入新/老项目**（"接入泳道标准"） | 执行第二节「一键接入」 | `./install.sh` |
 | **升级已有项目**（"升级泳道脚本/文档"） | 运行 `./install.sh <仓库> --upgrade` | `./install.sh` |
 | **有 `.lane` 的开发/审查/验收会话** | 先运行 `bash scripts/lane/lane-ctx.sh`，只读它列出的范围与规范 | `docs/流程/40-开发.md` 或 `50`/`60` |
-| **总控巡检 / 派卡 / 收尾**（主目录 `main`） | 先跑 `lane-patrol.sh`，按它的清单和授权包自己推进（`lane-new.sh`、`lane-merge.sh`、`lane-done.sh`） | `docs/流程/30-总控.md` |
+| **总控派卡 / 派审 / 合并 / 待人定**（主目录 `main`，短会话，一件事一个，D13） | 先跑 `lane-health.sh --summary`、读最近一份总控交接（开了巡检的项目再跑 `lane-patrol.sh`），按授权包推进（`lane-new.sh`、`lane-merge.sh`、`lane-done.sh`），做完写交接收尾 | `docs/流程/30-总控.md` |
 | **夜间巡检 / 晨报 / 无人值守**（定时任务；**暂缓**，见决策 D12，人提出时先说明） | `lane-patrol.sh --apply`；晨报 `lane-report.sh --post`；遵守夜间铁律 | `docs/流程/35-无人值守.md` |
 | **写 PRD / 架构拆卡** | 按对应阶段建卡或执行 | `docs/流程/10-需求.md` / `20-拆分.md` |
 | **跨模型审查**（"让 Codex/Claude 审一下"或到达门禁） | 执行第三节「跨模型审查编排」 | `docs/流程/50-审查.md` |
@@ -79,7 +79,7 @@ description: >-
      2. **优先发给常驻会话**：`list_sessions` 找该客户端一个可达的常驻会话，`send_message(to=<会话>, text=<审查提示词>, require_reply=true)`；`text` 开头写明审查 worktree 的绝对路径，并强调 `请只读检查 worktree <wt>，严禁修改任何文件`。常驻会话按绝对路径读文件，不需要在新目录开会话（决策 D12）。
      3. 没有可达的常驻会话时，才用 `start_session`：`folder` 必须已在该客户端的 `startFolders` 里（新 worktree 通常不在，会被拒）；可以退到项目主目录，但主目录也必须在该客户端的 `startFolders` 里，并同样写明只读路径。都不在就直接报告人。
      4. 仍然派不出去，或对方回复读不到文件：报告人，由人在场处理（开会话、点信任），不要绕路。
-     5. 收到审查回复后，把结论写回卡片：`lane-status.sh <卡> <新状态> "审查结论=<审查代理> 🔴<n> 🟡<n> @<审查的提交>"`（提交 SHA 取 `lane-review.sh` 输出的「审查的提交」）。有 🔴 则状态为 `修复中`，退回开发会话；无 🔴 则推进至 `待验收` 或 `待合并`，再运行 `lane-merge.sh <卡>`：低风险且硬条件全满足会自动合并，否则提醒人合并。若是 GitHub PR 且用户同意，代发 PR 评论。
+     5. 收到审查回复后，把结论写回卡片：`lane-status.sh <卡> <新状态> "审查结论=<审查代理> 🔴<n> 🟡<n> @<审查的提交>" --commit`（每轮单独提交）（提交 SHA 取 `lane-review.sh` 输出的「审查的提交」）。有 🔴 则状态为 `修复中`，退回开发会话；无 🔴 则推进至 `待验收` 或 `待合并`，再运行 `lane-merge.sh <卡>`：低风险且硬条件全满足会自动合并，否则提醒人合并。若是 GitHub PR 且用户同意，代发 PR 评论。
    - **通道 B：本机异构 CLI 直接执行**
      ```bash
      # LANE_CURRENT_AGENT 设为当前自身（如 antigravity / claude / codex），脚本会自动避开它选异构 CLI

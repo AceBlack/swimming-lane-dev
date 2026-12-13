@@ -286,7 +286,7 @@ done
 [ "$k" -eq 0 ] && echo "- 无"
 echo
 if [ "$do_commit" = 1 ]; then
-  echo "别忘了：归档这张卡的开发 / 审查 / 验收会话；git push 主目录的看板提交。"
+  echo "别忘了：先从 Agent HUD 记下这张卡各会话的金额（lane-status.sh $id <当前状态> 成本=<合计> --commit），再归档开发 / 审查 / 验收会话；git push 主目录的提交。"
 else
   echo "别忘了：归档这张卡的开发 / 审查 / 验收会话；按你的分支策略提交并推送卡片变更。"
 fi

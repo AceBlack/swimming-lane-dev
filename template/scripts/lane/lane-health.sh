@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
 # 健康度快照（总控用，只读）：主目录、worktree、PR、任务卡停留、待人定、测试库。
-# 用法：lane-health.sh [--no-fetch]   （在仓库任意目录运行；--no-fetch 不刷新远端）
-# 最后一行"总体"贴进看板的每日健康度表。
+# 用法：lane-health.sh [--no-fetch] [--summary]   （在仓库任意目录运行；--no-fetch 不刷新远端）
+#   --summary  只输出标题、红黄项和总体一行（总控短会话开局读，D13）；退出码同完整版
+# 最后一行"总体"贴进看板的每日健康度表（不用看板文件的项目写进总控交接）。
 . "$(dirname "$0")/lib.sh"
+
+nofetch=0; summary=0
+for a in "$@"; do
+  case "$a" in
+    --no-fetch) nofetch=1;;
+    --summary) summary=1;;
+    -h|--help) sed -n '2,5p' "$0"; exit 0;;
+    *) die "未知参数：$a";;
+  esac
+done
+if [ "$summary" = 1 ]; then
+  bash "$0" $([ "$nofetch" = 1 ] && echo --no-fetch) | grep -E '^(# |🔴|🟡|\*\*总体)'
+  exit "${PIPESTATUS[0]}"
+fi
 
 wip=$(cfg WIP '开发=3 待审查=2 待合并=2 会话=6')
 WIP_DEV=$(kv "$wip" 开发); WIP_PR=$(( $(kv "$wip" 待审查) + $(kv "$wip" 待合并) ))
 PR_AGE_H=$(cfg PR超时 24); ST_AGE_H=$(cfg 状态超时 48); ASK_AGE_H=$(cfg 待人定超时 48)
 # --no-fetch：只读快照，不刷新远端（晨报等只读场景用）
-[ "${1:-}" = --no-fetch ] || { git remote | grep -qx "$REMOTE" && git fetch -q --prune "$REMOTE" 2>/dev/null; }
+[ "$nofetch" = 1 ] || { git remote | grep -qx "$REMOTE" && git fetch -q --prune "$REMOTE" 2>/dev/null; }
 red=0; yellow=0
 flag() { echo "🔴 $*"; red=$((red+1)); }
 warn() { echo "🟡 $*"; yellow=$((yellow+1)); }

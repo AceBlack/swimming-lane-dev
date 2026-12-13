@@ -1023,6 +1023,19 @@ hh=$(cd "$p12" && bash scripts/lane/lane-health.sh --no-fetch 2>&1)
 assert_contains "$hh" "总控 worktree]（不计开发名额）" "健康检查：总控 worktree 单独列出"
 assert_not_contains "$hh" "p12-总控 [chore/board-idle] 落后" "总控 worktree 不计入开发 worktree"
 assert_contains "$hh" "除卡片 / 看板 / 总控交接外无未提交改动" "健康检查：容忍主目录的总控交接改动"
+(cd "$p12" && bash scripts/lane/lane-health.sh --no-fetch >/dev/null 2>&1); r_full=$?
+hs=$(cd "$p12" && bash scripts/lane/lane-health.sh --summary --no-fetch 2>&1); r_sum=$?
+assert_contains "$hs" "# 泳道健康度" "健康摘要：保留标题"
+assert_contains "$hs" "**总体：" "健康摘要：保留总体一行"
+assert_not_contains "$hs" "## 主目录" "健康摘要：不列分节"
+n_green=$(printf '%s\n' "$hs" | grep -c '^🟢'); assert_eq "$n_green" "0" "健康摘要：不列绿项（按行首）"
+assert_eq "$r_sum" "$r_full" "健康摘要：退出码与完整版一致"
+if [ "$r_full" -ne 0 ]; then printf '%s\n' "$hs" | grep -q '^🔴' && ok "健康摘要：有红项时按行列出红项" || bad "健康摘要：完整版有红项，摘要没有 🔴 开头的行"; else ok "健康摘要：完整版无红项（跳过红项断言）"; fi
+hs_n=$(cd "$p12" && bash scripts/lane/lane-health.sh --no-fetch --summary 2>&1); r_n=$?
+assert_eq "$r_n" "$r_sum" "健康摘要：参数顺序不影响退出码"
+assert_not_contains "$hs_n" "## 主目录" "健康摘要：参数反序时仍只输出摘要"
+o=$(cd "$p12" && bash scripts/lane/lane-health.sh --bogus 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "未知参数" && ok "健康检查：未知参数报错" || bad "健康检查未知参数未报错（rc=${r}）：$o"
 # ---- ⑧ 开工须卡片已在主干 ----
 mk12 430-BE 后端 就绪
 nw=$(cd "$p12" && bash scripts/lane/lane-new.sh 430-BE 2>&1); r=$?

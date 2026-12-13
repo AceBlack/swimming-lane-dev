@@ -12,6 +12,11 @@
 - 覆盖 **需求 PRD（G0）→ 架构与契约冻结（G1）→ 拆卡与总控调度 → 多泳道并行开发（G2）→ 异构模型审查（G3）→ 单卡/批次验收 → 发布与运维（G4）** 全流程。
 - 按角色拆分 9 份规范文档（`标准/00~80.md`），配合 `lane-ctx.sh` 最小上下文包，每个会话只读与自己相关的那一份，避免上下文膨胀与 token 浪费。
 
+### 默认轻装（决策 D13）
+- 核心默认开：一卡一 worktree、越界拦截（pre-commit 为主、CI 保险、实时守卫）、异构审查、卡片唯一事实源、低风险自动合并（先 dry-run）。
+- 可选（不是必做步骤）：看板文件、巡检 / 晨报、分段卡号、独立测试库；`@WIP` 和端口推导保留默认值（见 `标准/00-总览.md`）；无人值守暂缓（D12）。
+- 总控用短会话：只做派卡、派审、合并、处理待人定，开局只读 `lane-health.sh --summary` 和最近一份总控交接。
+
 ### 2. 三层泳道隔离防线（不靠自觉，靠脚本与钩子）
 - **① 契约与卡片边界**：一卡一文件（`docs/任务卡/<卡号>.md`），front matter 是看板、依赖图、关键路径与范围检查的唯一数据源；双向通配重叠校验防止并行卡互相覆盖。
 - **② 实时会话守卫（Layer 2）**：`lane-new.sh` 自动写入 `.claude/settings.local.json`，禁用 `Edit` / `Write` 碰敏感文件与总控专属文件，并通过 `PreToolUse` 钩子 `lane-guard.sh` 在写文件当下实时校验卡片【可改】白名单与 `!只增` 迁移保护。
@@ -55,7 +60,7 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 新开一个 Antigravity / Claude Code / Codex 会话后即可直接自然语言调用：
 - **接入新/老项目**：「帮当前项目接入多泳道开发标准」（Skill 会自动探测技术栈、选预设、运行 `install.sh`、初始化 `.lanes` 与项目地图）
 - **升级已有项目**：「升级当前仓库的多泳道脚本和流程文档」
-- **总控巡检与派卡**：「做一次泳道健康度检查，更新看板并按拉动顺序派下一张卡」
+- **总控派卡**：「看一下泳道健康度，按拉动顺序派下一张卡」（总控短会话，一件事一个）
 - **跨模型审查**：「指派 Codex 审查这个 PR / 分支」或「让 Claude 审一下当前的改动」
 
 > 仅需在单个项目内共享 Skill 时，也可以直接克隆或复制到该项目的 `.agents/skills/swimming-lane-dev/`。
@@ -94,7 +99,7 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 
 | 脚本 | 适用角色 | 作用 |
 |---|---|---|
-| `scripts/lane/lane-health.sh` | 总控 | 巡检主目录、worktree、PR、卡片停留、待人定/补漏、测试库 |
+| `scripts/lane/lane-health.sh [--summary]` | 总控 | 巡检主目录、worktree、PR、卡片停留、待人定/补漏、测试库；`--summary` 只列红黄项和总体 |
 | `scripts/lane/lane-board.sh --write` | 总控 / CI | 从任务卡 front matter 自动生成看板、依赖图、关键路径并校验一致性 |
 | `scripts/lane/lane-new.sh <卡号>` | 总控 | 校验 DoR / 依赖 / 范围不重叠 → 建 worktree & 分支 → 写 `.lane` 与实时守卫 → 改状态 |
 | `scripts/lane/lane-new.sh <卡号> --here` | 总控 | 接管桌面应用自动创建的 worktree |
@@ -102,8 +107,8 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 | `scripts/lane/lane-check.sh [--staged]` | 会话 / 钩子 / CI | 泳道隔离、敏感文件、只增迁移与交接归属检查 |
 | `scripts/lane/lane-review.sh <PR\|分支>` | 总控 / Skill | 跨模型只读审查派发器（支持 `--engine auto\|codex\|claude\|gemini\|print`、`--prompt-only`、`--post`） |
 | `scripts/lane/lane-status.sh <卡号> <状态>` | 总控 | 更新任务卡状态与字段 |
-| `scripts/lane/lane-patrol.sh [--apply]` | 总控（人在场手动；定时任务暂缓，D12） | 巡检：按拉动顺序列出下一步，`--apply` 时自动合并与开工 |
-| `scripts/lane/lane-report.sh [--post]` | 总控（人在场手动；定时任务暂缓，D12） | 晨报，可发到「总控日报」Issue |
+| `scripts/lane/lane-patrol.sh [--apply]` | 总控（可选；人在场手动，定时任务暂缓，D12） | 巡检：按拉动顺序列出下一步，`--apply` 时自动合并与开工 |
+| `scripts/lane/lane-report.sh [--post]` | 总控（可选；人在场手动，定时任务暂缓，D12） | 晨报，可发到「总控日报」Issue |
 | `scripts/lane/lane-cost.sh [--since]` | 总控 | 按卡片「成本」汇总单卡成本（按代理 / 泳道 / 流程） |
 | `scripts/lane/lane-merge.sh <卡号>` | 总控 | 低风险卡自动合并：硬条件全满足才合并，`@自动合并` 控制 off / dry-run / on |
 | `scripts/lane/lane-done.sh <卡号>` | 总控 | PR 合并后清理开发/审查/验收 worktree、分支与测试库，解锁下游卡 |
