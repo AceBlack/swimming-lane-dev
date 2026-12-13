@@ -28,15 +28,7 @@ done
 
 git remote | grep -qx "$REMOTE" && git fetch -q "$REMOTE" 2>/dev/null
 
-# 把 .lane、会话权限文件排除出 git（info/exclude 对所有 worktree 生效）
-excl="$(git rev-parse --git-common-dir)/info/exclude"
-mkdir -p "$(dirname "$excl")"; touch "$excl"
-for p in .lane .claude/settings.local.json; do
-  if ! grep -qxF "$p" "$excl"; then
-    [ -s "$excl" ] && [ -n "$(tail -c 1 "$excl")" ] && printf '\n' >> "$excl"
-    echo "$p" >> "$excl"
-  fi
-done
+lane_exclude || die "写 info/exclude 失败"
 
 # Claude Code 权限路径写法：//绝对路径；把 .lanes 的 case 通配转成 ** 形式
 to_perm() { echo "$1" | sed -e 's#^\*/#**/#' -e 's#^\*\([^/*]\)#**/*\1#' -e 's#/\*$#/**#' -e 's#/\*/#/**/#g'; }
@@ -143,6 +135,15 @@ if ! echo "$id" | grep -qE "^($CARD_RE)$"; then
   die "卡号 $id 不符合格式 $CARD_RE"
 fi
 card_exists "$id" || die "没有任务卡 $CARD_DIR/$id.md"
+# 卡片必须已合入主干：worktree 从主干建，开发 PR 的 CI 也从分支里读卡片。有远端时现拉一次主干（不用可能过期的缓存）
+if git remote | grep -qx "$REMOTE"; then
+  r_base=$(priv_fetch "$MAIN_BRANCH" newbase) || die "拉取 $REMOTE/$MAIN_BRANCH 失败，无法确认卡片已合入主干，未开工"
+  base_commit=$(git rev-parse -q --verify "$r_base"); priv_cleanup
+else
+  base_commit=$(git rev-parse -q --verify "$BASE_REF") || die "找不到主干 $BASE_REF"
+fi
+git cat-file -e "$base_commit:$CARD_DIR/$id.md" 2>/dev/null \
+  || die "卡片 $id 还没合入主干（$CARD_DIR/$id.md 不在 $MAIN_BRANCH 上）：总控先提交并推送卡片再开工"
 lane=$(card_field "$id" 泳道); short=$(card_field "$id" 短名); st=$(card_field "$id" 状态)
 lane_exists "$lane" || die "卡片泳道「${lane}」不在 .lanes 里"
 is_readonly_lane "$lane" && die "「${lane}」是只读泳道，用 --review / --accept"
@@ -206,6 +207,9 @@ ports=$(card_ports "$id"); db=""
 
 if [ "$here" = 1 ]; then
   [ "$ROOT" = "$MAIN_WT" ] && die "--here 只能在独立 worktree 里用，不能在主目录"
+  # 接管的 worktree 是基于它自己的提交，不是刚拉的主干：它的 HEAD 里必须有这张卡，否则开发 PR 的 CI 找不到卡
+  git cat-file -e "HEAD:$CARD_DIR/$id.md" 2>/dev/null \
+    || die "要接管的 worktree 的 HEAD 里没有卡片 $CARD_DIR/$id.md：先把主干合进来（git merge $REMOTE/${MAIN_BRANCH}）再接管"
   wt="$ROOT"
   cur=$(git rev-parse --abbrev-ref HEAD)
   [ "$cur" != "$branch" ] && { git branch -m "$branch" || die "改分支名失败"; echo "✅ 分支 $cur → $branch"; }
@@ -215,7 +219,7 @@ else
   [ -e "$wt" ] && die "$wt 已存在（修复中的卡沿用原 worktree，不用再开工）"
   git rev-parse -q --verify "refs/heads/$branch" >/dev/null && die "分支 $branch 已存在"
   mkdir -p "$(dirname "$wt")"
-  git worktree add -q -b "$branch" "$wt" "$BASE_REF" || die "建 worktree 失败"
+  git worktree add -q -b "$branch" "$wt" "$base_commit" || die "建 worktree 失败"
   echo "✅ worktree $wt · 分支 ${branch}（基于 ${BASE_REF}）"
 fi
 write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db" "代理=$agent" "流程=$(card_flow "$id")" "风险=$(card_field "$id" 风险)"
@@ -233,9 +237,11 @@ if [ -d "$MAIN_WT/.githooks" ] && [ -z "$(git config core.hooksPath 2>/dev/null)
 fi
 
 if [ "$do_commit" = 1 ]; then
-  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt" --commit
+  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt" --commit \
+    || die "worktree 已建（${wt}），但卡片状态没能提交：按上面的提示修好后运行 scripts/lane/lane-status.sh $id 开发中 分支=$branch worktree=$wt --commit"
 else
-  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt"
+  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt" \
+    || die "worktree 已建（${wt}），但卡片状态没能写入：修好后运行 scripts/lane/lane-status.sh $id 开发中 分支=$branch worktree=$wt"
   info "未自动提交卡片变更（总控提交策略为 manual 或指定了 --no-commit）"
 fi
 title=$(card_field "$id" 标题)

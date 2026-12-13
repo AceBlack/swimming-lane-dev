@@ -19,11 +19,12 @@ echo "# 泳道健康度 $(now_str)"
 # ---------- 主目录 ----------
 echo; echo "## 主目录（总控）"
 mb=$(git -C "$MAIN_WT" rev-parse --abbrev-ref HEAD)
-dirty_main=$(git -C "$MAIN_WT" -c core.quotepath=off status --porcelain | awk -v cd="$CARD_DIR/" -v bf="$BOARD_FILE" '
-  { f = substr($0, 4); if (index(f, cd) != 1 && f != bf) c++ }
+# 主目录只容忍总控专属的卡片、看板、总控交接（总控随后自己提交）
+dirty_main=$(git -C "$MAIN_WT" -c core.quotepath=off status --porcelain | awk -v cd="$CARD_DIR/" -v bf="$BOARD_FILE" -v hd="$HANDOFF_DIR/总控/" '
+  { f = substr($0, 4); if (index(f, cd) != 1 && f != bf && index(f, hd) != 1 && f != hd) c++ }
   END { print c + 0 }')
 [ "$mb" = "$MAIN_BRANCH" ] && echo "🟢 在 $MAIN_BRANCH 上" || flag "主目录在 $mb 上：主目录只给总控用、只停在 ${MAIN_BRANCH}，功能开发挪进 worktree"
-[ "$dirty_main" -eq 0 ] && echo "🟢 除卡片 / 看板外无未提交改动" || flag "主目录有 $dirty_main 个卡片 / 看板以外的未提交改动"
+[ "$dirty_main" -eq 0 ] && echo "🟢 除卡片 / 看板 / 总控交接外无未提交改动" || flag "主目录有 $dirty_main 个卡片 / 看板 / 总控交接以外的未提交改动"
 ahead=$(git -C "$MAIN_WT" rev-list --count "$BASE_REF..$MAIN_BRANCH" 2>/dev/null || echo 0)
 [ "$ahead" -gt 0 ] && warn "总控有 $ahead 个提交没推送：git push"
 
@@ -44,6 +45,7 @@ while IFS="$(printf '\t')" read -r wt br; do
     else echo "- $name [${ln:-detached}]"; fi
     continue
   fi
+  if [ "$ln" = 总控 ]; then echo "- $name [$br · 总控 worktree]（不计开发名额）"; continue; fi
   case "$ln" in 审查|验收) ro=$((ro+1));; *) dev=$((dev+1));; esac
   behind=$(git rev-list --count "$br..$BASE_REF" 2>/dev/null || echo ?)
   dirty=$(git -C "$wt" -c core.quotepath=off status --porcelain 2>/dev/null | wc -l | tr -d ' ')

@@ -223,4 +223,4 @@ if [ "$prc" -ne 0 ] || [ "$post" != MERGED ]; then
   exit 4
 fi
 echo "✅ 已自动合并 PR #$pr"
-"$(dirname "$0")/lane-done.sh" "$id" --merged
+"$(dirname "$0")/lane-done.sh" "$id" --merged --pr "$pr"

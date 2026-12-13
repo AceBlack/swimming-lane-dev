@@ -53,6 +53,10 @@ is_upgradeable() {
 
 put() {  # put <源文件> <目标相对路径>
   local from="$1" rel="$2" to="$dst/$2"
+  # 已有 .lanes 的项目（v1 升级接入）自有需求 / 口径文件，不放示例 PRD
+  if [ "$rel" = docs/需求/PRD.md ] && [ "${had_lanes:-0}" = 1 ] && [ ! -e "$to" ]; then
+    echo "  跳过（已有 .lanes，不放示例）：$rel"; skipped=$((skipped+1)); return
+  fi
   if [ -e "$to" ]; then
     if [ "$upgrade" = 1 ] && is_upgradeable "$rel"; then
       if cmp -s "$from" "$to" 2>/dev/null; then
@@ -102,6 +106,8 @@ append_agent_doc() {  # append_agent_doc <相对路径>
 
 echo "== $([ "$upgrade" = 1 ] && echo "升级" || echo "安装")多泳道标准到 ${dst}（preset=$preset, agent=$agent$([ "$dry" = 1 ] && echo ", dry-run")）=="
 
+# 安装前是否已有 .lanes（v1 升级接入）：必须在复制模板之前记下，否则新项目刚复制的 .lanes 也会被当成"已有"
+had_lanes=0; [ -f "$dst/.lanes" ] && had_lanes=1
 # 1. 模板文件（.lanes 按预设选源；CLAUDE.lanes.md 单独追加）
 while IFS= read -r f; do
   [ -z "$f" ] && continue
@@ -126,7 +132,7 @@ case "$agent" in
 esac
 
 # 4. .gitignore
-for p in .lane .claude/settings.local.json .claude/worktrees/; do
+for p in /.lane /.claude/settings.local.json /.claude/worktrees/; do
   append_line_safe "$dst/.gitignore" "$p"
 done
 

@@ -138,7 +138,15 @@ for c in $L_rev $L_acc $L_mrg; do
   [ -n "$h" ] && [ "$h" -ge "$PR_AGE_H" ] && stale="$stale $c(${h}h)"
 done
 slots=0; a_dispatch=0
-if [ "$rev_n" -ge "$WIP_REV" ] || [ "$mrg_n" -ge "$WIP_MRG" ]; then
+# 候选卡必须已在主干：有远端时只读拉一次主干（私有引用），拉不到就本轮不派新卡
+patrol_base="$BASE_REF"; base_ok=1
+if git remote | grep -qx "$REMOTE"; then
+  if r_pb=$(priv_fetch "$MAIN_BRANCH" pbase); then patrol_base=$(git rev-parse -q --verify "$r_pb")
+  else base_ok=0; fi
+fi
+if [ "$base_ok" = 0 ]; then
+  echo "- ⚠️ 拉取 ${REMOTE}/${MAIN_BRANCH} 失败：无法确认卡片是否已入主干，本轮不派新卡"
+elif [ "$rev_n" -ge "$WIP_REV" ] || [ "$mrg_n" -ge "$WIP_MRG" ]; then
   echo "- 下游已满（拉动原则）：先清审查 / 合并，不派新卡"
 elif [ -n "$stale" ]; then
   echo "- 有等待超过 ${PR_AGE_H}h 的卡：${stale# }，先清它们，不派新卡"
@@ -153,12 +161,20 @@ else
     ok_dep=1
     for d in $(card_list_field "$c" 依赖); do in_list "$(card_field "$d" 状态)" "已合并 已交接" || { ok_dep=0; break; }; done
     [ "$ok_dep" = 0 ] && { echo "- ${c}：前置卡未合并，跳过"; continue; }
+    if ! git cat-file -e "$patrol_base:$CARD_DIR/$c.md" 2>/dev/null; then echo "- ${c}：卡片还没合入主干，待总控提交推送后再派"; continue; fi
     ag=$(card_agent "$c"); ln=$(card_field "$c" 泳道)
     if [ "$away" = on ] && [ "$ag" = antigravity ]; then echo "- ${c}：离开模式下不派 antigravity，留到人在时"; continue; fi
     if [ "$away" = on ] && in_list "$ln" "$away_lanes"; then echo "- ${c}：离开模式下不派「${ln}」泳道的卡，留到人在时"; continue; fi
     if [ "$apply" = 1 ]; then
       if o=$("$here/lane-new.sh" "$c" 2>&1); then echo "- ✅ 已开工 ${c}（${ag}，档位 $(card_tier "$c")）：有该卡的现成会话就复用，否则经 Agent HUD 在 $(card_field "$c" worktree) 开会话，第一句「开工」"
-      else say "- ❌ $c 开工失败：$(printf '%s\n' "$o" | grep -m1 '❌' | sed 's/^❌ *//')"; continue; fi
+      else
+        say "- ❌ $c 开工失败：$(printf '%s\n' "$o" | grep -m1 '❌' | sed 's/^❌ *//')"
+        # 已建 worktree 只是卡片没提交：它已占名额，本轮停止派卡，留给人补提交
+        if [ -d "$(card_wt_path "$c")" ]; then
+          say "- ⚠️  $c 已部分开工，本轮不再派卡：$(printf '%s\n' "$o" | grep -m1 'worktree 已建' | sed 's/^❌ *//')"; break
+        fi
+        continue
+      fi
     else echo "- 可派 ${c}（${ag}，档位 $(card_tier "$c")）：lane-new.sh $c"; fi
     a_dispatch=$((a_dispatch+1))
   done

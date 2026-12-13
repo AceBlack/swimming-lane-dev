@@ -27,16 +27,23 @@ printf '%s\n' "$sets" | awk -v F="$f" '
   fm && /^---[ \t]*$/ { for (i = 1; i <= n; i++) if (!(order[i] in done)) print order[i] ": " want[order[i]]; fm = 0; print; next }
   fm { i = index($0, ":"); k = substr($0, 1, i - 1); if (i && (k in want)) { print k ": " want[k]; done[k] = 1; next } }
   { print }
-' - "$f" > "$tmp" && mv "$tmp" "$f"
+' - "$f" > "$tmp" || { rm -f "$tmp"; die "改写卡片 $f 失败"; }
+mv "$tmp" "$f" || die "写回卡片 $f 失败"
 echo "✅ $id → $st$( [ -n "$shown" ] && printf '（%s）' "${shown# }" )"
 
 if [ "$commit" = 1 ]; then
   [ "$(git -C "$MAIN_WT" rev-parse --abbrev-ref HEAD)" = "$MAIN_BRANCH" ] || die "主目录不在 $MAIN_BRANCH 上，没有提交"
-  git -C "$MAIN_WT" add -- "$f"
+  git -C "$MAIN_WT" add -- "$f" || die "git add $f 失败，没有提交"
   if git -C "$MAIN_WT" diff --cached --quiet -- "$f"; then
     info "卡片内容无变化，跳过空提交"
   else
-    git -C "$MAIN_WT" commit -q -m "chore(看板): $id → $st" -- "$f" || die "主目录提交失败（请查看 pre-commit 提示）"
+    mf=$(mktemp) || die "建临时文件失败"
+    { printf 'chore(看板): %s → %s\n' "$id" "$st"
+      tl=$(cfg 提交尾行)
+      if [ -n "$tl" ]; then printf '\n%s\n' "$tl" | tr '|' '\n' | sed 's/^ *//'; fi
+    } > "$mf" || { rm -f "$mf"; die "写提交信息失败"; }
+    git -C "$MAIN_WT" commit -q -F "$mf" -- "$f" || { rm -f "$mf"; die "主目录提交失败（请查看 pre-commit / commit-msg 提示）"; }
+    rm -f "$mf"
     echo "✅ 已在主目录提交（记得 git push）"
   fi
 fi

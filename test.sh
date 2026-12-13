@@ -72,7 +72,7 @@ out=$("$PKG_DIR/install.sh" --preset fullstack --agent both "$r1" 2>&1)
 [ -f "$r1/.lanes" ] && [ -f "$r1/CLAUDE.md" ] && [ -f "$r1/AGENTS.md" ] && ok "参数乱序 + fullstack + both 安装成功" || bad "安装文件不全"
 assert_contains "$(cat "$r1/.lanes")" "prisma/migrations/*" "fullstack 预设生效"
 assert_eq "$(git -C "$r1" config core.hooksPath)" ".husky" "未覆盖已有 core.hooksPath"
-grep -qxF "node_modules/" "$r1/.gitignore" && grep -qxF ".lane" "$r1/.gitignore" && ok ".gitignore 无尾随换行时未拼坏原行" || bad ".gitignore 追加损坏"
+grep -qxF "node_modules/" "$r1/.gitignore" && grep -qxF "/.lane" "$r1/.gitignore" && ok ".gitignore 无尾随换行时未拼坏原行" || bad ".gitignore 追加损坏"
 
 # 测试 --upgrade：保留自定义 .lanes，更新脚本
 echo "# custom-keep" >> "$r1/.lanes"
@@ -209,7 +209,7 @@ assert_contains "$board_out" '用户绑定 \| 接口' "lane-board 正确转义�
 # 3.2 验证 lane-health 中文路径 quotepath 不误报
 # 此时 docs/看板.md 已修改但未提交，按规则不应判为「卡片/看板以外的未提交改动」
 health_out=$(cd "$repo" && bash scripts/lane/lane-health.sh 2>&1 || true)
-assert_contains "$health_out" "🟢 除卡片 / 看板外无未提交改动" "lane-health 正确识别中文路径 docs/看板.md（无 quotepath 误报）"
+assert_contains "$health_out" "🟢 除卡片 / 看板 / 总控交接外无未提交改动" "lane-health 正确识别中文路径 docs/看板.md（无 quotepath 误报）"
 
 # 3.3 验证主目录有 .DS_Store 未跟踪文件时，lane-new.sh 的 pre-commit --staged 不被误拦
 touch "$repo/.DS_Store"
@@ -502,6 +502,7 @@ case "$1 $2" in
   "pr view")
     [ -n "${FAKE_VIEW_FAIL:-}" ] && exit 1
     if [ "$5" = state ]; then echo "${FAKE_POST:-MERGED}"; exit "${FAKE_POST_RC:-0}"; fi
+    if [ "$5" = state,headRefName,baseRefName,headRefOid ]; then printf '%s\t%s\t%s\t%s\n' "${FAKE_POST:-MERGED}" "${FAKE_HEADREF:-feat/256-BE-workorder}" "${FAKE_BASE:-main}" "${FAKE_HEAD}"; exit 0; fi
     printf '%s\037' "${FAKE_NUM:-7}" "${FAKE_STATE:-OPEN}" "${FAKE_DRAFT-false}" "${FAKE_ADD:-10}" "${FAKE_DEL:-5}" \
       "${FAKE_FILES_N:-2}" "${FAKE_MSS:-CLEAN}" "${FAKE_HEADREF:-feat/256-BE-workorder}" "${FAKE_BASE:-main}" \
       "${FAKE_HEAD}" "${FAKE_LABELS:-}"
@@ -946,6 +947,303 @@ assert_contains "$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)" "420-BE 
 { cat "$TMP/lane420.orig"; echo "代理=claude"; } > "$TMP/p12-420-BE/.lane"
 assert_contains "$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)" "420-BE 标了流程「轻」，但开工记录不是" "开工记录代理重复时不免审"
 cp "$TMP/lane420.orig" "$TMP/p12-420-BE/.lane"
+
+echo; echo "== 13. 迁移 P0：升级豁免、卡片范围优先、需求表格行、端口告警、总控 worktree、开工须在主干、提交尾行 =="
+# ---- ① 升级豁免 ----
+u="$TMP/u1"; init_repo "$u"
+grep -v '^@' "$PKG_DIR/template/.lanes" > "$u/.lanes"            # 模拟 v1：只有泳道行和 ! 规则
+mkdir -p "$u/server" && echo x > "$u/server/a.java"
+git -C "$u" add -A && git -C "$u" commit -q -m "v1 基线"
+git -C "$u" worktree add -q -b chore/v3-cutover "$TMP/u1-v3" main
+"$PKG_DIR/install.sh" "$TMP/u1-v3" >/dev/null 2>&1
+grep '^@' "$PKG_DIR/template/.lanes" >> "$TMP/u1-v3/.lanes"
+git -C "$TMP/u1-v3" add -A
+ex=$(cd "$TMP/u1-v3" && LANE_BASE=main bash scripts/lane/lane-check.sh --staged 2>&1); r=$?
+[ "$r" -eq 0 ] && printf '%s' "$ex" | grep -qF "视为 v1 → v3 升级接入" && ok "升级豁免：基线无 @、本次引入 @、全在白名单 → 跳过检查" || bad "升级豁免未生效（rc=${r}）"
+mkdir -p "$TMP/u1-v3/.github/workflows" && echo "name: ci" > "$TMP/u1-v3/.github/workflows/ci.yml" && git -C "$TMP/u1-v3" add -A
+ex=$(cd "$TMP/u1-v3" && LANE_BASE=main bash scripts/lane/lane-check.sh --staged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$ex" | grep -qF "不在升级白名单内，不豁免：.github/workflows/ci.yml" && ok "升级豁免：夹带 ci.yml 就不豁免" || bad "夹带白名单外文件仍被豁免（rc=${r}）"
+git -C "$TMP/u1-v3" rm -q --cached .github/workflows/ci.yml && rm -f "$TMP/u1-v3/.github/workflows/ci.yml"
+git -C "$TMP/u1-v3" show :.lanes > "$TMP/lanes.staged"; git -C "$TMP/u1-v3" show HEAD:.lanes > "$TMP/u1-v3/.lanes.base" 2>/dev/null
+cp "$TMP/u1-v3/.lanes" "$TMP/lanes.work"; git -C "$TMP/u1-v3" show HEAD:.lanes > "$TMP/lanes.head"
+cp "$TMP/lanes.head" "$TMP/u1-v3/.lanes"; git -C "$TMP/u1-v3" add .lanes; cp "$TMP/lanes.work" "$TMP/u1-v3/.lanes"; rm -f "$TMP/u1-v3/.lanes.base"
+ex=$(cd "$TMP/u1-v3" && LANE_BASE=main bash scripts/lane/lane-check.sh --staged 2>&1)
+assert_not_contains "$ex" "视为 v1 → v3 升级接入" "升级豁免按暂存区判断：只有工作区 .lanes 有 v3 配置时不豁免"
+cp "$TMP/lanes.staged" "$TMP/u1-v3/.lanes"; git -C "$TMP/u1-v3" add .lanes
+git -C "$TMP/u1-v3" commit -q -m "chore: 接入 v3" --no-verify
+ex=$(cd "$TMP/u1-v3" && LANE_BASE=main LANE_BRANCH=chore/v3-cutover bash scripts/lane/lane-check.sh --ci --lane 总控 2>&1); r=$?
+[ "$r" -eq 0 ] && printf '%s' "$ex" | grep -qF "视为 v1 → v3 升级接入" && ok "升级豁免：CI 模式同样生效" || bad "CI 模式升级豁免未生效（rc=${r}）"
+git -C "$u" merge -q --ff-only chore/v3-cutover
+git -C "$TMP/u1-v3" switch -q -c chore/board-x main 2>/dev/null; echo y >> "$TMP/u1-v3/server/a.java"; git -C "$TMP/u1-v3" add -A
+ex=$(cd "$TMP/u1-v3" && LANE_BASE=main bash scripts/lane/lane-check.sh --staged 2>&1)
+assert_not_contains "$ex" "视为 v1 → v3 升级接入" "升级接入合并后基线已有 @ 配置，豁免自动失效"
+# ---- ③ 卡片范围优先 ----
+(cd "$p12" && bash scripts/lane/lane-status.sh 400-BE 开发中 "可改=y/400-BE/* web/feature/*" >/dev/null)
+mkdir -p "$TMP/p12-400-BE/web/feature" && echo a > "$TMP/p12-400-BE/web/feature/a.js"
+c1=$(cd "$TMP/p12-400-BE" && bash scripts/lane/lane-check.sh 2>&1)
+assert_contains "$c1" "超出泳道「后端」：web/feature/a.js" "未开卡片范围优先：跨泳道文件按泳道拦"
+sed -i.bak 's/^@卡片范围优先 .*/@卡片范围优先 on/' "$p12/.lanes" && rm -f "$p12/.lanes.bak"; cp "$p12/.lanes" "$TMP/p12-400-BE/.lanes"
+c2=$(cd "$TMP/p12-400-BE" && bash scripts/lane/lane-check.sh 2>&1)
+assert_not_contains "$c2" "超出泳道「后端」：web/feature/a.js" "卡片范围优先：落在卡片【可改】内即放行（可跨泳道）"
+g1=$(cd "$TMP/p12-400-BE" && printf '{"tool_input":{"file_path":"%s/web/feature/b.js"}}' "$TMP/p12-400-BE" | bash scripts/lane/lane-guard.sh 2>&1); r=$?
+[ "$r" -eq 0 ] && ok "实时守卫与 lane-check 一致：卡片范围内跨泳道放行" || bad "实时守卫拦了卡片范围内的文件：$g1"
+g2=$(cd "$TMP/p12-400-BE" && printf '{"tool_input":{"file_path":"%s/web/other/c.js"}}' "$TMP/p12-400-BE" | bash scripts/lane/lane-guard.sh 2>&1); r=$?
+[ "$r" -ne 0 ] && ok "实时守卫：卡片范围外的跨泳道文件仍拦" || bad "实时守卫放行了卡片范围外的文件"
+(cd "$p12" && bash scripts/lane/lane-status.sh 400-BE 开发中 "可改=y/400-BE/* web/feature/* .env" >/dev/null)
+echo "K=V" > "$TMP/p12-400-BE/.env"
+c3=$(cd "$TMP/p12-400-BE" && bash scripts/lane/lane-check.sh 2>&1)
+assert_contains "$c3" "禁止改动：.env" "卡片范围优先不越过 !禁止"
+rm -f "$TMP/p12-400-BE/.env" "$TMP/p12-400-BE/web/feature/a.js"
+# ---- ⑤ 需求表格行 ----
+printf '# 口径清单\n\n| 编号 | 口径 |\n|---|---|\n| SP-13 | 待办中心汇总各类待办 |\n' > "$p12/docs/口径清单.md"
+sed -i.bak 's#^@需求文件 .*#@需求文件    docs/口径清单.md#' "$p12/.lanes" && rm -f "$p12/.lanes.bak"
+(cd "$p12" && bash scripts/lane/lane-status.sh 400-BE 开发中 "需求=SP-13 XX-99" >/dev/null)
+cx=$(cd "$p12" && bash scripts/lane/lane-ctx.sh 400-BE 2>&1)
+assert_contains "$cx" "| SP-13 | 待办中心汇总各类待办 |" "派工说明从 @需求文件 的表格行带出口径原文"
+assert_contains "$cx" "（出自 docs/口径清单.md）" "派工说明注明口径出处"
+bk=$(cd "$p12" && bash scripts/lane/lane-board.sh --check 2>&1)
+assert_contains "$bk" "400-BE：需求编号 XX-99 找不到原文" "看板检查：卡片引用的需求编号找不到原文时告警"
+assert_not_contains "$bk" "需求编号 SP-13 找不到原文" "看板检查：表格行里的编号算找到"
+# ---- ⑥ 纯数字卡号不报端口告警 ----
+pw=$(lib_eval 'card_ports 259 2>&1 1>/dev/null')
+assert_eq "$pw" "" "纯数字卡号（259）不报「卡序号 ≥100」"
+assert_eq "$(lib_eval 'card_ports 256a')" "前端=16256 后端=18256" "字母后缀卡号：基数 + 卡号 + 10000 偏移"
+# ---- ⑦ 总控 worktree、总控交接容忍 ----
+git -C "$p12" add -A && git -C "$p12" commit -q -m "chore: 前面用例的规则与口径" --no-verify   # 只留下要测的总控交接改动
+git -C "$p12" worktree add -q -b chore/board-idle "$TMP/p12-总控" main
+echo "泳道=总控" > "$TMP/p12-总控/.lane"
+mkdir -p "$p12/docs/交接记录/总控" && echo "夜巡" > "$p12/docs/交接记录/总控/2026-12-12.md"
+hh=$(cd "$p12" && bash scripts/lane/lane-health.sh --no-fetch 2>&1)
+assert_contains "$hh" "总控 worktree]（不计开发名额）" "健康检查：总控 worktree 单独列出"
+assert_not_contains "$hh" "p12-总控 [chore/board-idle] 落后" "总控 worktree 不计入开发 worktree"
+assert_contains "$hh" "除卡片 / 看板 / 总控交接外无未提交改动" "健康检查：容忍主目录的总控交接改动"
+# ---- ⑧ 开工须卡片已在主干 ----
+mk12 430-BE 后端 就绪
+nw=$(cd "$p12" && bash scripts/lane/lane-new.sh 430-BE 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$nw" | grep -qF "还没合入主干" && [ ! -d "$TMP/p12-430-BE" ] && ok "卡片没合入主干时 lane-new 不开工" || bad "未入主干的卡开工了（rc=${r}）"
+sed -i.bak 's/^@WIP .*/@WIP         开发=9 待审查=9 待合并=9 会话=9/' "$p12/.lanes" && rm -f "$p12/.lanes.bak"
+ptn=$(cd "$p12" && bash scripts/lane/lane-patrol.sh 2>&1)
+git -C "$p12" checkout -q -- .lanes
+assert_contains "$ptn" "430-BE：卡片还没合入主干，待总控提交推送后再派" "巡检：未入主干的卡不派"
+git -C "$p12" add docs/任务卡/430-BE.md && git -C "$p12" commit -q -m "chore: 430" --no-verify
+nw=$(cd "$p12" && bash scripts/lane/lane-new.sh 430-BE 2>&1); r=$?
+[ "$r" -eq 0 ] && [ -f "$TMP/p12-430-BE/docs/任务卡/430-BE.md" ] && ok "卡片入主干后开工，worktree 里有这张卡" || bad "入主干后仍开不了工（rc=${r}）"
+git -C "$p12" worktree add -q --detach "$TMP/p12-old" "$(git -C "$p12" rev-list --max-parents=0 HEAD | head -1)"
+git -C "$TMP/p12-old" switch -q -c tmp-old
+mk12 431-BE 后端 就绪; git -C "$p12" add docs/任务卡/431-BE.md && git -C "$p12" commit -q -m "chore: 431" --no-verify
+hr=$(cd "$TMP/p12-old" && bash "$p12/scripts/lane/lane-new.sh" 431-BE --here 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$hr" | grep -qF "HEAD 里没有卡片" && [ "$(git -C "$TMP/p12-old" rev-parse --abbrev-ref HEAD)" = tmp-old ] \
+  && ok "--here 接管的 worktree 的 HEAD 里没有卡：拒绝，分支不改名" || bad "--here 未核对 HEAD（rc=${r}）"
+fresh="$TMP/fresh-install"; init_repo "$fresh"; "$PKG_DIR/install.sh" "$fresh" >/dev/null 2>&1
+[ -f "$fresh/docs/需求/PRD.md" ] && ok "新项目安装仍放示例 PRD（没有被刚复制的 .lanes 误判为升级）" || bad "新项目安装漏了示例 PRD"
+# ---- ④ 自动提交带上 @提交尾行 ----
+p13="$TMP/p13"; init_repo "$p13"; "$PKG_DIR/install.sh" "$p13" >/dev/null 2>&1
+sed -i.bak 's/^@提交尾行 .*/@提交尾行 批次: 无| 影响: docs |BREAKING: 无   # 注释/' "$p13/.lanes" && rm -f "$p13/.lanes.bak"
+printf -- '---\n卡号: BE-01\n标题: 一\n短名: one\n泳道: 后端\n状态: 就绪\n状态时间: 2026-12-12 09:00\n可改: server/*\n---\n' > "$p13/docs/任务卡/BE-01.md"
+git -C "$p13" add -A && git -C "$p13" commit -q -m "chore: 基线" --no-verify
+(cd "$p13" && bash scripts/lane/lane-status.sh BE-01 阻塞 --commit >/dev/null 2>&1)
+msg=$(git -C "$p13" log -1 --format=%B)
+exp13=$(printf 'chore(看板): BE-01 → 阻塞\n\n批次: 无\n影响: docs\nBREAKING: 无')
+[ "$msg" = "$exp13" ] && ok "自动提交：标题、空行、三行尾行（去掉 | 两侧前导空格）逐字一致" || bad "自动提交信息不对：$msg"
+sed -i.bak 's/^@提交尾行 .*/@提交尾行/' "$p13/.lanes" && rm -f "$p13/.lanes.bak"
+(cd "$p13" && bash scripts/lane/lane-status.sh BE-01 就绪 --commit >/dev/null 2>&1)
+[ "$(git -C "$p13" log -1 --format=%B | sed '/^$/d' | wc -l | tr -d ' ')" = 1 ] && ok "@提交尾行 为空：只有标题" || bad "@提交尾行 为空时提交信息不对"
+# 自动提交被 commit-msg 拒绝：lane-status / lane-new 都报失败，不报开工成功
+hp13=$(git -C "$p13" config core.hooksPath || echo .git/hooks); mkdir -p "$p13/$hp13"
+printf '#!/bin/sh\necho "commit-msg 拒绝" >&2\nexit 1\n' > "$p13/$hp13/commit-msg"; chmod +x "$p13/$hp13/commit-msg"
+o=$(cd "$p13" && bash scripts/lane/lane-status.sh BE-01 阻塞 --commit 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "主目录提交失败" && ok "commit-msg 拒绝：lane-status 返回失败" || bad "commit-msg 拒绝后 lane-status 仍成功（rc=${r}）"
+git -C "$p13" checkout -q HEAD -- docs/任务卡/BE-01.md
+o=$(cd "$p13" && bash scripts/lane/lane-new.sh BE-01 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "worktree 已建" && ok "commit-msg 拒绝：lane-new 报失败并给出补提交命令" || bad "commit-msg 拒绝后 lane-new 仍报成功（rc=${r}）：$o"
+rm -f "$p13/$hp13/commit-msg"; git -C "$p13" checkout -q HEAD -- docs/任务卡/BE-01.md
+git -C "$p13" worktree remove --force "$(git -C "$p13" worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' | grep -F BE-01)" 2>/dev/null
+git -C "$p13" branch -D "$(git -C "$p13" branch --format='%(refname:short)' | grep BE-01)" >/dev/null 2>&1
+# 主目录直推 main 只放行基线的 !总控专属
+dck() { (cd "$p13" && bash scripts/lane/lane-check.sh --staged 2>&1); }
+mkdir -p "$p13/docs/交接记录/总控" "$p13/docs/计划"
+echo x > "$p13/docs/交接记录/总控/2026-12-12.md"; git -C "$p13" add -A
+o=$(dck); [ $? -eq 0 ] && ok "主目录直推：总控交接放行" || bad "主目录直推总控交接被拦：$o"
+git -C "$p13" reset -q; rm -rf "$p13/docs/交接记录/总控"
+echo x > "$p13/docs/交接记录/BE-01.md"; git -C "$p13" add -A
+o=$(dck); [ $? -ne 0 ] && printf '%s' "$o" | grep -qF "主目录直推 main 只能改总控专属" && ok "主目录直推：!公共 的他卡交接被拦" || bad "主目录直推放行了他卡交接：$o"
+git -C "$p13" reset -q; rm -f "$p13/docs/交接记录/BE-01.md"
+echo x > "$p13/docs/计划/p.md"; git -C "$p13" add -A
+o=$(dck); [ $? -ne 0 ] && ok "主目录直推：总控泳道行里、但不是总控专属的文件被拦" || bad "主目录直推放行了非专属文件：$o"
+git -C "$p13" reset -q; rm -rf "$p13/docs/计划"
+sed -i.bak 's|^!总控专属  |!总控专属  ci/* |' "$p13/.lanes" && rm -f "$p13/.lanes.bak"; mkdir -p "$p13/ci"; echo x > "$p13/ci/a.yml"; git -C "$p13" add -A
+o=$(dck); [ $? -ne 0 ] && printf '%s' "$o" | grep -qF "ci/a.yml" && ok "同一提交先扩 !总控专属 再直推：按基线拦下" || bad "同一提交扩清单后直推被放行：$o"
+git -C "$p13" reset -q; git -C "$p13" checkout -q -- .lanes; rm -rf "$p13/ci"
+git -C "$p13" worktree add -q -b docs/board "$TMP/p13-总控" HEAD
+printf '泳道=总控\n' > "$TMP/p13-总控/.lane"
+hh13=$(cd "$p13" && bash scripts/lane/lane-health.sh --no-fetch 2>&1)
+assert_contains "$hh13" "总控 worktree]（不计开发名额）" "总控 worktree 不计开发名额、不报已合入未清理"
+o=$(cd "$p13" && LANE_BASE="$(echo blob | git hash-object -w --stdin)" bash scripts/lane/lane-check.sh --staged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "读取基线" && ok "读不到基线文件列表：不当作首次接入、不放行" || bad "基线读取失败仍放行（rc=${r}）：$o"
+# 子目录里手跑检查：基线 .lanes 仍按仓库根目录解析，不误判为首次接入
+mkdir -p "$p13/docs/计划"; echo x > "$p13/docs/计划/p.md"; git -C "$p13" add -A
+o=$(cd "$p13/docs" && bash ../scripts/lane/lane-check.sh --staged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "docs/计划/p.md" && ! printf '%s' "$o" | grep -qF "视为接入" && ok "子目录里检查：不误判首次接入，越界照拦" || bad "子目录里检查被跳过（rc=${r}）：$o"
+git -C "$p13" reset -q; rm -rf "$p13/docs/计划"
+# 巡检：只剩一个名额时首卡部分开工（卡片提交被拒）→ 停派；抓取主干失败 → 不派新卡
+p14="$TMP/p14"; b14="$TMP/p14-origin.git"
+init_repo "$p14"; git init -q --bare -b main "$b14"; git -C "$p14" remote add origin "$b14"
+"$PKG_DIR/install.sh" "$p14" >/dev/null 2>&1
+sed -i.bak 's/^@WIP .*/@WIP         开发=1 待审查=9 待合并=9 会话=9/' "$p14/.lanes" && rm -f "$p14/.lanes.bak"
+for c in 01 02; do printf -- '---\n卡号: BE-%s\n标题: 卡\n短名: c%s\n泳道: 后端\n状态: 就绪\n状态时间: 2026-12-12 09:00\n可改: server/m%s/*\n---\n' "$c" "$c" "$c" > "$p14/docs/任务卡/BE-$c.md"; done
+git -C "$p14" add -A && git -C "$p14" commit -q -m "chore: 基线" --no-verify && git -C "$p14" push -q -u origin main
+hp14=$(git -C "$p14" config core.hooksPath || echo .git/hooks); mkdir -p "$p14/$hp14"
+printf '#!/bin/sh\nexit 1\n' > "$p14/$hp14/commit-msg"; chmod +x "$p14/$hp14/commit-msg"
+o=$(cd "$p14" && bash scripts/lane/lane-patrol.sh --apply 2>&1)
+printf '%s' "$o" | grep -qF "已部分开工" && printf '%s' "$o" | grep -qF "lane-status.sh BE-01 开发中" && [ -d "$TMP/p14-BE-01" ] && [ ! -d "$TMP/p14-BE-02" ] \
+  && ! printf '%s' "$o" | grep -qE "已开工 BE-02|BE-02 开工失败" && ok "巡检：首卡部分开工后停派（带补提交命令），第二张没尝试开工" || bad "部分开工后处理不对：$o"
+sed -i.bak 's/^@WIP .*/@WIP         开发=9 待审查=9 待合并=9 会话=9/' "$p14/.lanes" && rm -f "$p14/.lanes.bak"
+git -C "$p14" remote set-url origin "$TMP/不存在.git"
+o=$(cd "$p14" && bash scripts/lane/lane-patrol.sh --apply 2>&1)
+printf '%s' "$o" | grep -qF "本轮不派新卡" && [ ! -d "$TMP/p14-BE-02" ] && ok "巡检：有名额但抓取主干失败，不派新卡" || bad "抓取失败仍派卡：$o"
+git -C "$p14" remote set-url origin "$b14"
+# 收尾：待确认记录按假 gh 核验为 MERGED；卡片提交被拒时什么都不清理、记录保留；修好后原样重跑只清本卡记录
+mkgh() { mkdir -p "$TMP/$1"; : > "$TMP/$1/log"
+  printf '#!/bin/sh\necho "$*" >> "%s"\ncase "$1 $2" in\n  "repo view") exit 0;;\n  "pr list") %s;;\n  "pr view") case "$*" in *headRefOid*) %s;; *) %s;; esac;;\n  *) exit 0;;\nesac\n' "$TMP/$1/log" "$2" "$4" "$3" > "$TMP/$1/gh"; chmod +x "$TMP/$1/gh"; }
+br01=$(awk -F': ' '/^分支:/{print $2}' "$p14/docs/任务卡/BE-01.md")
+mkgh fake-gh14 "echo 7" "echo MERGED" "printf 'MERGED\\t$br01\\tmain\\t0000000000000000000000000000000000000000\\n'"; gh14="$TMP/fake-gh14"
+pf14="$p14/.git/lane-merge-pending"; printf '7\tBE-01\n8\tBE-09\n' > "$pf14"
+o=$(cd "$p14" && env PATH="$gh14:$PATH" bash scripts/lane/lane-done.sh BE-01 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "还没有清理任何东西" && [ -d "$TMP/p14-BE-01" ] && [ "$(cat "$pf14")" = "$(printf '7\tBE-01\n8\tBE-09')" ] \
+  && ok "收尾：卡片提交被拒，worktree 与待确认记录都保留" || bad "收尾提交被拒时仍清理（rc=${r}）：$o"
+# 提交钩子在开发副本里写了草稿：删除前复核拦下，不 --force
+printf '#!/bin/sh\necho draft > "%s/server-draft.txt"\nexit 0\n' "$TMP/p14-BE-01" > "$p14/$hp14/commit-msg"
+o=$(cd "$p14" && env PATH="$gh14:$PATH" bash scripts/lane/lane-done.sh BE-01 2>&1); r=$?
+[ "$r" -ne 0 ] && [ -f "$TMP/p14-BE-01/server-draft.txt" ] && [ -f "$TMP/p14-BE-01/.lane" ] && grep -q "BE-01" "$pf14" \
+  && ok "收尾：写卡期间开发副本出现新改动，没有删除（.lane 在、记录保留）" || bad "写卡期间的新改动被删或记录被清（rc=${r}）：$o"
+rm -f "$TMP/p14-BE-01/server-draft.txt" "$p14/$hp14/commit-msg"
+o=$(cd "$p14" && env PATH="$gh14:$PATH" bash scripts/lane/lane-done.sh BE-01 2>&1); r=$?
+[ "$r" -eq 0 ] && [ ! -d "$TMP/p14-BE-01" ] && [ "$(cat "$pf14")" = "$(printf '8\tBE-09')" ] && git -C "$p14" show HEAD:docs/任务卡/BE-01.md | grep -q "^状态: 已合并" \
+  && ok "收尾：修好后原样重跑，清理并只清本卡记录" || bad "收尾重跑不对（rc=${r}）：$o"
+# 收尾的身份核对与安全删除
+printf -- '---\n卡号: BE-03\n标题: 卡\n短名: c03\n泳道: 后端\n状态: 开发中\n状态时间: 2026-12-12 09:00\nworktree: %s\n可改: server/m03/*\n---\n' "$TMP/p14-x" > "$p14/docs/任务卡/BE-03.md"
+git -C "$p14" add -A && git -C "$p14" commit -q -m "chore: 03" --no-verify
+git -C "$p14" worktree add -q -b other "$TMP/p14-x" HEAD; printf '卡号=BE-03\n泳道=后端\n' > "$TMP/p14-x/.lane"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-03 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "身份对不上" && [ -d "$TMP/p14-x" ] && git -C "$p14" show HEAD:docs/任务卡/BE-03.md | grep -q "^状态: 开发中" \
+  && ok "收尾：卡片没有分支（.lane 卡号正确）：不写卡、不删" || bad "卡片分支为空仍收尾（rc=${r}）：$o"
+awk '{ print } /^状态: 开发中/ { print "分支: other" }' "$p14/docs/任务卡/BE-03.md" > "$TMP/be03" && mv "$TMP/be03" "$p14/docs/任务卡/BE-03.md"
+git -C "$p14" commit -q -m "chore: 03 分支" --no-verify -- docs/任务卡/BE-03.md; rm -f "$TMP/p14-x/.lane"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-03 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "身份对不上" && [ -d "$TMP/p14-x" ] && git -C "$p14" show HEAD:docs/任务卡/BE-03.md | grep -q "^状态: 开发中" \
+  && ok "收尾：分支对得上但副本没有 .lane：不写卡、不删" || bad "缺 .lane 仍收尾（rc=${r}）：$o"
+o=$(cd "$p14" && bash scripts/lane/lane-new.sh BE-02 2>&1) || bad "BE-02 开工失败：$o"
+echo note > "$TMP/p14-BE-02/.claude/notes.md"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-02 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ -f "$TMP/p14-BE-02/.claude/notes.md" ] && git -C "$p14" show HEAD:docs/任务卡/BE-02.md | grep -q "^状态: 开发中" \
+  && ok "收尾：.claude/ 下的用户草稿算改动，不写卡、不删" || bad ".claude 草稿被忽略（rc=${r}）：$o"
+rm -f "$TMP/p14-BE-02/.claude/notes.md"
+git -C "$p14" worktree add -q --detach "$TMP/p14-rv" HEAD; printf '卡号=BE-02\n泳道=后端\n' > "$TMP/p14-rv/.lane"
+git -C "$p14" worktree lock "$TMP/p14-BE-02"
+l0=$(cat "$TMP/p14-BE-02/.lane"); c0=$(cat "$TMP/p14-BE-02/.claude/settings.local.json")
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-02 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ "$(cat "$TMP/p14-BE-02/.lane")" = "$l0" ] && [ "$(cat "$TMP/p14-BE-02/.claude/settings.local.json")" = "$c0" ] \
+  && ok "收尾：普通删除失败（worktree 锁定）时报失败，生成文件原文不变" || bad "删除失败后没恢复（rc=${r}）：$o"
+git -C "$p14" worktree unlock "$TMP/p14-BE-02"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-02 --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && [ ! -d "$TMP/p14-BE-02" ] && [ -d "$TMP/p14-rv" ] && printf '%s' "$o" | grep -qF "不是唯一的审查 / 验收身份" \
+  && ok "收尾：指向本卡但泳道不是审查 / 验收的 worktree 不删、报失败" || bad "非审查身份的 worktree 处理不对（rc=${r}）：$o"
+printf '卡号=BE-02\n泳道=审查\n' > "$TMP/p14-rv/.lane"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-02 --merged 2>&1); r=$?
+[ "$r" -eq 0 ] && [ ! -d "$TMP/p14-rv" ] && ok "收尾：审查 worktree 身份唯一时安全删除" || bad "审查 worktree 未删（rc=${r}）：$o"
+# .claude 是被跟踪的符号链接（指向共享配置）：删除 worktree 不动链接指向的外部文件
+printf -- '---\n卡号: BE-04\n标题: 卡\n短名: c04\n泳道: 后端\n状态: 就绪\n状态时间: 2026-12-12 09:00\n可改: server/m04/*\n---\n' > "$p14/docs/任务卡/BE-04.md"
+git -C "$p14" add docs/任务卡/BE-04.md && git -C "$p14" commit -q -m "chore: 04" --no-verify && git -C "$p14" push -q origin main
+o=$(cd "$p14" && bash scripts/lane/lane-new.sh BE-04 2>&1) || bad "BE-04 开工失败：$o"
+mkdir -p "$TMP/shared-claude"; echo keep > "$TMP/shared-claude/settings.local.json"
+rm -rf "$TMP/p14-BE-04/.claude"; ln -s "$TMP/shared-claude" "$TMP/p14-BE-04/.claude"
+git -C "$TMP/p14-BE-04" add .claude && git -C "$TMP/p14-BE-04" commit -q -m "chore: 共享配置" --no-verify
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-04 --merged 2>&1); r=$?
+[ "$r" -eq 0 ] && [ ! -d "$TMP/p14-BE-04" ] && [ "$(cat "$TMP/shared-claude/settings.local.json" 2>/dev/null)" = keep ] \
+  && ok "收尾：.claude 为跟踪的符号链接时，外部配置原样保留" || bad "外部配置被动了（rc=${r}）：$o"
+# 删本地分支须能证明已合入：没有 gh → 留；gh 查不到 PR（空结果 / 失败）→ 留；PR 合并时的提交一致 → 删
+br04=$(git -C "$p14" show HEAD:docs/任务卡/BE-04.md | awk -F': ' '/^分支:/{print $2}')
+git -C "$p14" rev-parse -q --verify "refs/heads/$br04" >/dev/null && printf '%s' "$o" | grep -qF "没有可核对的已合并 PR" \
+  && ok "收尾：没有 gh 时 --merged 不删本地分支" || bad "没有 gh 仍删了分支：$o"
+git -C "$p14" branch -D "$br04" >/dev/null
+st14() { printf -- '---\n卡号: %s\n标题: 卡\n短名: c%s\n泳道: 后端\n状态: 就绪\n状态时间: 2026-12-12 09:00\n可改: server/m%s/*\n---\n' "$1" "$2" "$2" > "$p14/docs/任务卡/$1.md"
+  git -C "$p14" add "docs/任务卡/$1.md" && git -C "$p14" commit -q -m "chore: $1" --no-verify && git -C "$p14" push -q origin main
+  (cd "$p14" && bash scripts/lane/lane-new.sh "$1" >/dev/null 2>&1) || bad "$1 开工失败"; }
+st14 BE-06 06; br06=$(git -C "$p14" show HEAD:docs/任务卡/BE-06.md | awk -F': ' '/^分支:/{print $2}')
+mkgh gh-empty "exit 0" "exit 1" "exit 1"; mkgh gh-fail "exit 1" "exit 1" "exit 1"
+o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-06 --merged 2>&1); r=$?
+[ "$r" -eq 0 ] && git -C "$p14" rev-parse -q --verify "refs/heads/$br06" >/dev/null && ok "收尾：gh 查不到已合并 PR（空结果）时不删本地分支" || bad "空结果仍删分支（rc=${r}）：$o"
+git -C "$p14" branch -D "$br06" >/dev/null
+st14 BE-07 07; br07=$(git -C "$p14" show HEAD:docs/任务卡/BE-07.md | awk -F': ' '/^分支:/{print $2}')
+o=$(cd "$p14" && env PATH="$TMP/gh-fail:$PATH" bash scripts/lane/lane-done.sh BE-07 --merged 2>&1); r=$?
+[ "$r" -eq 0 ] && git -C "$p14" rev-parse -q --verify "refs/heads/$br07" >/dev/null && ok "收尾：gh 查询失败时不删本地分支" || bad "查询失败仍删分支（rc=${r}）：$o"
+git -C "$p14" branch -D "$br07" >/dev/null
+st14 BE-08 08; br08=$(git -C "$p14" show HEAD:docs/任务卡/BE-08.md | awk -F': ' '/^分支:/{print $2}'); s8=$(git -C "$p14" rev-parse "refs/heads/$br08")
+mkgh gh-ok "echo 99" "echo MERGED" "printf 'MERGED\\t$br08\\tmain\\t$s8\\n'"
+mkgh gh-open "echo 99" "echo OPEN" "printf 'OPEN\\t$br08\\tmain\\t$s8\\n'"
+o=$(cd "$p14" && env PATH="$TMP/gh-open:$PATH" bash scripts/lane/lane-done.sh BE-08 --pr 12 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "不是已合并" && [ -d "$TMP/p14-BE-08" ] && git -C "$p14" rev-parse -q --verify "refs/heads/$br08" >/dev/null \
+  && ok "收尾：--pr 给的 PR 还是 OPEN（同 SHA）：不收尾、不删" || bad "OPEN 的 PR 被当成已合并（rc=${r}）：$o"
+# PR 归属不对（来源分支 / 目标分支）：写卡、清理之前就停，HEAD、worktree、待确认记录都不变
+printf '12\tBE-08\n' >> "$pf14"
+h8=$(git -C "$p14" rev-parse HEAD); pfc=$(cat "$pf14"); c8=$(cat "$p14/docs/任务卡/BE-08.md"); i8=$(git -C "$p14" diff --cached --name-only)
+mkgh gh-src "echo 99" "echo MERGED" "printf 'MERGED\\tfeat/其他-卡\\tmain\\t$s8\\n'"
+mkgh gh-base "echo 99" "echo MERGED" "printf 'MERGED\\t$br08\\tdev\\t$s8\\n'"
+for g in gh-src gh-base; do
+  o=$(cd "$p14" && env PATH="$TMP/$g:$PATH" bash scripts/lane/lane-done.sh BE-08 --pr 12 2>&1); r=$?
+  [ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "不是本卡的已合并 PR" && [ "$(git -C "$p14" rev-parse HEAD)" = "$h8" ] && [ -d "$TMP/p14-BE-08" ] && [ "$(cat "$pf14")" = "$pfc" ] \
+    && [ "$(cat "$p14/docs/任务卡/BE-08.md")" = "$c8" ] && [ "$(git -C "$p14" diff --cached --name-only)" = "$i8" ] \
+    && ok "收尾：PR 归属不对（${g}）在写卡前停下，卡片原文、暂存区、本卡待确认记录都不变" || bad "归属不对仍收尾（${g}，rc=${r}）：$o"
+done
+awk '$2 != "BE-08"' "$pf14" > "$pf14.t" && mv "$pf14.t" "$pf14"
+# --pr 与待确认记录冲突、--cancel --merged：都拒绝
+printf '16\tBE-08\n' >> "$pf14"
+o=$(cd "$p14" && env PATH="$TMP/gh-ok:$PATH" bash scripts/lane/lane-done.sh BE-08 --pr 12 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "与待确认记录里的 PR #16 不一致" && [ "$(git -C "$p14" rev-parse HEAD)" = "$h8" ] && ok "收尾：--pr 与待确认记录冲突即停" || bad "--pr 与记录冲突没停（rc=${r}）：$o"
+awk '$2 != "BE-08"' "$pf14" > "$pf14.t" && mv "$pf14.t" "$pf14"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-08 --cancel --merged 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "不能和 --merged / --pr 一起用" && ok "收尾：--cancel 与 --merged 冲突即停" || bad "--cancel --merged 没拒绝（rc=${r}）"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-08 --pr 12 --pr 13 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "只能给一次" && ok "收尾：重复 --pr 拒绝" || bad "重复 --pr 没拒绝（rc=${r}）"
+o=$(cd "$p14" && env PATH="$TMP/gh-ok:$PATH" bash scripts/lane/lane-done.sh BE-08 --pr 12 2>&1); r=$?
+[ "$r" -eq 0 ] && ! git -C "$p14" rev-parse -q --verify "refs/heads/$br08" >/dev/null && grep -q "^pr view 12 .*headRefOid" "$TMP/gh-ok/log" && ! grep -q "^pr view 99" "$TMP/gh-ok/log" && ok "收尾：调用方给的 PR 合并时的提交与本地一致，删本地分支" || bad "一致时没删分支（rc=${r}）：$o"
+# 重跑时开发 worktree 已不在：后来重建的同名分支不删
+git -C "$p14" branch "$br08" HEAD && s0=$(git -C "$p14" rev-parse "refs/heads/$br08") || { s0=""; bad "重建分支 $br08 失败"; }
+o=$(cd "$p14" && env PATH="$TMP/gh-ok:$PATH" bash scripts/lane/lane-done.sh BE-08 --merged --pr 12 2>&1); r=$?
+[ "$r" -eq 0 ] && [ -n "$s0" ] && [ "$(git -C "$p14" rev-parse -q --verify "refs/heads/$br08")" = "$s0" ] && printf '%s' "$o" | grep -qF "本次没有核验过的开发 worktree" \
+  && ok "收尾重跑：本次没有核验过的开发 worktree，同名分支原样留给人" || bad "重跑动了未核验的分支（rc=${r}）：$o"
+# 写卡时提交钩子推进了开发分支：删除前发现，worktree 与分支都保留
+printf -- '---\n卡号: BE-05\n标题: 卡\n短名: c05\n泳道: 后端\n状态: 就绪\n状态时间: 2026-12-12 09:00\n可改: server/m05/*\n---\n' > "$p14/docs/任务卡/BE-05.md"
+git -C "$p14" add docs/任务卡/BE-05.md && git -C "$p14" commit -q -m "chore: 05" --no-verify && git -C "$p14" push -q origin main
+o=$(cd "$p14" && bash scripts/lane/lane-new.sh BE-05 2>&1) || bad "BE-05 开工失败：$o"
+br05=$(git -C "$p14" show HEAD:docs/任务卡/BE-05.md | awk -F': ' '/^分支:/{print $2}')
+printf '#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C "%s" commit -q --allow-empty --no-verify -m 并发提交\nexit 0\n' "$TMP/p14-BE-05" > "$p14/$hp14/commit-msg"; chmod +x "$p14/$hp14/commit-msg"
+s5=$(git -C "$p14" rev-parse "refs/heads/$br05")
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-05 --merged 2>&1); r=$?
+rm -f "$p14/$hp14/commit-msg"
+s5b=$(git -C "$p14" rev-parse -q --verify "refs/heads/$br05") || s5b=""
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "有了新提交" && [ -d "$TMP/p14-BE-05" ] && [ -n "$s5b" ] && [ "$s5b" != "$s5" ] \
+  && ok "收尾：写卡期间开发分支被推进，worktree 与分支都保留" || bad "分支被推进后仍删除（rc=${r}）：$o"
+# 已合并 PR 的 headRefOid 与核验的提交对不上：worktree 删、分支留
+gh15="$TMP/fake-gh15"; mkdir -p "$gh15"
+mkgh fake-gh15 "echo 9" "echo MERGED" "printf 'MERGED\\t$br05\\tmain\\t0000000000000000000000000000000000000000\\n'"
+o=$(cd "$p14" && env PATH="$gh15:$PATH" bash scripts/lane/lane-done.sh BE-05 2>&1); r=$?
+[ "$r" -eq 0 ] && [ ! -d "$TMP/p14-BE-05" ] && [ "$(git -C "$p14" rev-parse -q --verify "refs/heads/$br05")" = "$s5b" ] && printf '%s' "$o" | grep -qF "与 PR #9 合并时的提交对不上" \
+  && ok "收尾：本地分支与 PR 合并时的提交不一致，分支留给人" || bad "headRefOid 不一致仍删分支（rc=${r}）：$o"
+# gh pr list 输出了号但退出非零：输出丢弃，按查不到处理（--merged 下保留分支）
+st14 BE-10 10; br10=$(git -C "$p14" show HEAD:docs/任务卡/BE-10.md | awk -F': ' '/^分支:/{print $2}'); s10=$(git -C "$p14" rev-parse "refs/heads/$br10")
+mkgh gh-listfail "echo 14; exit 1" "echo MERGED" "printf 'MERGED\\t$br10\\tmain\\t$s10\\n'"
+o=$(cd "$p14" && env PATH="$TMP/gh-listfail:$PATH" bash scripts/lane/lane-done.sh BE-10 --merged 2>&1); r=$?
+[ "$r" -eq 0 ] && git -C "$p14" rev-parse -q --verify "refs/heads/$br10" >/dev/null && ! grep -q "^pr view 14" "$TMP/gh-listfail/log" \
+  && ok "收尾：pr list 失败时丢弃它的输出，不据此删分支" || bad "用了失败查询的输出（rc=${r}）：$o"
+# 取消：待确认 PR 已 CLOSED → 卡片写成取消（不推断合并），分支保留
+st14 BE-11 11; br11=$(git -C "$p14" show HEAD:docs/任务卡/BE-11.md | awk -F': ' '/^分支:/{print $2}')
+mkgh gh-closed "echo 15" "echo CLOSED" "exit 1"; printf '15\tBE-11\n' >> "$pf14"
+o=$(cd "$p14" && env PATH="$TMP/gh-closed:$PATH" bash scripts/lane/lane-done.sh BE-11 --cancel 2>&1); r=$?
+[ "$r" -eq 0 ] && git -C "$p14" show HEAD:docs/任务卡/BE-11.md | grep -q "^状态: 取消" && git -C "$p14" rev-parse -q --verify "refs/heads/$br11" >/dev/null && ! grep -q "BE-11" "$pf14" \
+  && ok "收尾取消：待确认 PR 已关闭，卡片写成取消、分支保留、记录清除" || bad "取消被写成合并或记录未清（rc=${r}）：$o"
+o=$(cd "$p14" && bash scripts/lane/lane-done.sh BE-11 --cancel --pr 15 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "不能和 --merged / --pr 一起用" && ok "收尾：--cancel 与 --pr 冲突即停" || bad "冲突参数没拒绝（rc=${r}）"
 
 echo
 echo "==============================="

@@ -145,6 +145,14 @@ function gensub_safe(s) { gsub(/-/, "_", s); return s }
 
 bad=$(printf '%s\n' "$report" | sed -n 's/^BAD=//p')
 report=$(printf '%s\n' "$report" | grep -v '^BAD=')
+# 卡片引用的需求编号要找得到原文（标题小节或 @需求文件 表格行），否则派工说明里没有需求原文
+for x in $(cards_all); do
+  in_list "$(card_field "$x" 状态)" "$DONE_STATUSES" && continue
+  for q in $(card_list_field "$x" 需求); do
+    req_text "$q" >/dev/null || report="$report
+- ⚠️  ${x}：需求编号 $q 找不到原文（需求目录的标题小节或 @需求文件 的表格行都没有）"
+  done
+done
 # 流程 / 档位 / 成本字段校验（D10）
 for x in $(cards_all); do
   fl=$(card_flow "$x"); tr_=$(card_tier "$x"); co=$(card_field "$x" 成本)

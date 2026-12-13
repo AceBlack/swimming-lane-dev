@@ -53,6 +53,29 @@ match() {
   return $r
 }
 
+# v1 → v3 升级接入时允许改动的文件（lane-check 升级豁免用）：安装产物 + 规则 + 卡板 + 代理文档
+UPGRADE_WHITELIST="scripts/lane/* .githooks/pre-commit .github/workflows/lane-check.yml .github/pull_request_template.md .github/ISSUE_TEMPLATE/待人定.md .github/ISSUE_TEMPLATE/补漏.md docs/流程/* docs/任务卡/* docs/看板.md docs/看板-历史.md docs/交接记录/_模板.md docs/决策/_模板.md docs/发布/_模板.md .lanes CLAUDE.md AGENTS.md .gitignore"
+
+# ---------- 需求原文（D10-C / 迁移 ⑤） ----------
+# req_text <编号>：先找需求目录里以「### 编号」开头的小节；找不到再在 @需求文件 里找「| 编号 |」开头的表格行
+req_text() {
+  local id="$1" f out=""
+  f=$(grep -rlE "^#+ ${id}([ ：:]|$)" "$MAIN_WT/$REQ_DIR" 2>/dev/null | head -1)
+  if [ -n "$f" ]; then
+    out=$(awk -v id="$id" '
+      !p && match($0, /^#+ /) { lv = RLENGTH - 1; s = substr($0, RLENGTH + 1); if (index(s, id) == 1 && substr(s, length(id) + 1, 1) !~ /[0-9A-Za-z-]/) { p = 1; print; next } }
+      p && match($0, /^#+ /) { if (RLENGTH - 1 <= lv) exit }
+      p { print }' "$f")
+    [ -n "$out" ] && { printf '%s\n（出自 %s）\n' "$out" "${f#$MAIN_WT/}"; return 0; }
+  fi
+  for f in $(cfg 需求文件); do
+    [ -f "$MAIN_WT/$f" ] || continue
+    out=$(awk -v id="$id" -F'|' 'NF > 2 { c = $2; gsub(/^[ \t]+|[ \t]+$/, "", c); if (c == id) { print; exit } }' "$MAIN_WT/$f")
+    [ -n "$out" ] && { printf '%s\n（出自 %s）\n' "$out" "$f"; return 0; }
+  done
+  return 1
+}
+
 # ---------- 任务卡 ----------
 # 卡片以主目录（总控的工作副本）为准：总控刚改的状态，各 worktree 立即可见；不在本机时退回基线分支。
 card_file() { echo "$MAIN_WT/$CARD_DIR/$1.md"; }
@@ -114,7 +137,8 @@ card_ports() {
   local id="$1" idx seq sfx out="" pair port
   if is_seg_id "$id"; then seg_ports "$id"; return; fi
   idx=$(card_line_idx "$id"); seq=$(card_seq "$id"); sfx=$(card_suffix_idx "$id")
-  [ "$seq" -ge 100 ] && echo "⚠️  卡序号 ≥100，端口可能和下一条开发线重叠" >&2
+  # 纯数字卡号（259、256a）没有开发线前缀，端口就是 基数 + 卡号，不存在"越到下一条开发线"的问题
+  if ! echo "$id" | grep -qE '^[0-9]+[a-z]?$'; then [ "$seq" -ge 100 ] && echo "⚠️  卡序号 ≥100，端口可能和下一条开发线重叠" >&2; fi
   for pair in $(cfg 端口基数 '前端=6000 后端=8000'); do
     port=$(( ${pair#*=} + idx * 100 + seq + sfx * 10000 ))
     [ "$port" -gt 65535 ] && echo "⚠️  端口 $port 超过 65535，请调整 @端口基数 或减少拆卡层级" >&2
@@ -225,6 +249,19 @@ priv_fetch() {  # <远端引用> <名字>：成功时输出临时引用名
 }
 priv_cleanup() { git for-each-ref --format='%(refname)' "$PRIV_NS" 2>/dev/null | while read -r r; do git update-ref -d "$r"; done; }
 # 自动合并的待确认记录：已提交合并但未确认完成的 PR（每行「<PR> <卡号>」）；有记录时暂停一切自动合并
+# 把开工时生成的 .lane、会话权限文件排除出 git（info/exclude 对所有 worktree 生效，锚定根目录）：被忽略后普通 git worktree remove 也能删
+# 注意：普通 remove 会一并删掉 worktree 里所有被 git 忽略的文件（git 本身的行为），被忽略的用户文件不受保护
+lane_exclude() {
+  local excl p
+  excl="$(git rev-parse --git-common-dir)/info/exclude" || return 1
+  mkdir -p "$(dirname "$excl")" && touch "$excl" || return 1
+  for p in /.lane /.claude/settings.local.json; do
+    if ! grep -qxF "$p" "$excl"; then
+      [ -s "$excl" ] && [ -n "$(tail -c 1 "$excl")" ] && printf '\n' >> "$excl"
+      echo "$p" >> "$excl" || return 1
+    fi
+  done
+}
 merge_pending_file() { echo "$(git rev-parse --git-common-dir)/lane-merge-pending"; }
 lane_get() { [ -f "${2:-$ROOT}/.lane" ] && awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "${2:-$ROOT}/.lane"; }
 
