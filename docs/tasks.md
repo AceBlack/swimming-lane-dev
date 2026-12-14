@@ -159,11 +159,12 @@
   - 新发现（物业总控交接 docs/交接记录/总控/2026-12-12.md）：① Agent HUD `start_session` 只能在用过的文件夹开会话（当前只有物业主目录、标准包），新 worktree 被拒，268 开发会话由人手动开；② T1 复现：新 worktree 首次打开必弹信任框。两者叠加，夜间无人值守派卡走不通（历史发现；2026-12-13 决策 D12 暂缓无人值守，不再作为 P4 前提。原方向：HUD startFolders 加 worktree 上级目录并看信任是否按上级生效；或 `@worktree` 改 `.claude/worktrees/{卡号}` 看能否沿用主目录信任）
 - [x] 物业 `docs/流程/` 副本同步 D12（2026-12-14 核对：272 升级后物业 30-总控 第四节已是「暂缓（决策 D12）：不建定时任务」）：下次 `install.sh --upgrade`（走 PR）前，物业已装的 30-总控 第四节"人不在时"仍写定时任务；升级前在物业总控交接写明"以 D12 为准，不建定时任务"
 - [ ] P4 按 D13 减重（2026-12-13 开始）：①标准包 D13 改动（00 / 20 / 30 / 80、README、SKILL、`lane-health --summary`）；②物业升级 `docs/流程/` 并补 `.lanes`；③总控短会话；④`lane-check` 设为必需；⑤后端 Codex 试点；⑥试开发会话自行派审 → 跑一周对比 → P5 清理
-  - 进度（2026-12-13）：①②③ 已完成（272 升级、`.lanes` 补 `types.gen.ts`、总控用 `/zk` 短会话）；273 CI 提速（12 分 57 秒 → 9 分 40 秒）；④ 已完成（2026-12-14：274 合并、push CI 跑通、strict 已关、`lane · 泳道隔离` 设为必需）；⑤⑥ 未开始。一周计时从 2026-12-14 起。
+  - 进度（2026-12-13）：①②③ 已完成（272 升级、`.lanes` 补 `types.gen.ts`、总控用 `/zk` 短会话）；273 CI 提速（12 分 57 秒 → 9 分 40 秒）；④ 已完成（2026-12-14：274 合并、push CI 跑通、strict 已关、`lane · 泳道隔离` 设为必需）；⑤⑥ 未开始。**一周计时推到 R3 开工**（人定 2026-12-14：R2 开发卡已做完，物业近期没有后端卡，空跑的一周对比不出四项指标；R3 原定 2027-02-22 开工，⑤ Codex 试点用 R3 第一张后端卡）。
   - [x] 物业反馈回标准包（2026-12-13）：`install.sh --upgrade` 保留项目自定义的 `lane-check.yml` `runs-on`；需求字段只按编号取原文（273 的「第 1 项」误带出口径表序号 1 的行）；总控改为自判换会话 + 三行「▶ 下一步」+ 开场提示词（30-总控 第八节，plan.md D13「物业试跑后的调整」）。
-  - [x] 274 合并后补进标准（2026-12-14）：关 strict 之前必须有 push 到 main 的 CI（`paths-ignore` 卡片 / 看板 / 交接，`cancel-in-progress` 只对 PR 生效），写入 30-总控 第一节。物业 274（#283，ea9047e）合并后 main 的 push CI 已跑通；分支保护 strict=false，必需检查已含 `lane · 泳道隔离`——④ 完成，一周计时从 2026-12-14 起。
+  - [x] 274 合并后补进标准（2026-12-14）：关 strict 之前必须有 push 到 main 的 CI（`paths-ignore` 卡片 / 看板 / 交接，`cancel-in-progress` 只对 PR 生效），写入 30-总控 第一节。物业 274（#283，ea9047e）合并后 main 的 push CI 已跑通；分支保护 strict=false，必需检查已含 `lane · 泳道隔离`——④ 完成（一周计时后改为推到 R3 开工，见上）。
   - [x] 40-开发「合主分支」改为两种情况，strict 同步只作开着 strict 的仓库的附加条件（2026-12-14）：物业 274 已在自己副本删掉 strict 一条，避免下次升级改回去。
-  - [ ] 物业升级卡（P4 一周后开，走 PR）：`install.sh --upgrade` 预览会更新 lib.sh、lane-ctx.sh、lane-board.sh（需求只按编号取原文）、00-总览、30-总控（自判换会话、三行下一步、关 strict 前提）、40-开发；`lane-check.yml` 的 runs-on 保留不动。
+  - [ ] 物业升级卡（R3 开工前开，走 PR，让一周对比从新规则开始）：`install.sh --upgrade` 预览会更新 lib.sh、lane-ctx.sh、lane-board.sh（需求只按编号取原文）、00-总览、30-总控（自判换会话、三行下一步、关 strict 前提）、40-开发；`lane-check.yml` 的 runs-on 保留不动。
+  - [ ] ⑤ Codex 试点前置：Agent HUD 的 codex `start_session` 只能在 Codex 打开过的文件夹开会话，新 worktree `Wis-property-NNN` 不在列表里（物业总控交接 2026-12-14 续一）。试点前要人在 Codex 应用里打开该 worktree，或在 Agent HUD 设置里加可开目录；核实后写进标准包的 Codex 接入说明。`lane-new.sh` 写的会话权限只对 Claude Code 生效，Codex 沙箱另看。
 
 ## 待实现（v3，见 plan.md）
 - [x] D1 `@泳道代理` / `@审查矩阵` / 卡片 `代理:`；lane-review.sh 按卡片实际代理选审查方（见上方第一阶段）
