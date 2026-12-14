@@ -15,7 +15,7 @@
 ### 默认轻装（决策 D13）
 - 核心默认开：一卡一 worktree、越界拦截（pre-commit 为主、CI 保险、实时守卫）、异构审查、卡片唯一事实源、低风险自动合并（先 dry-run）。
 - 可选（不是必做步骤）：看板文件、巡检 / 晨报、分段卡号、独立测试库；`@WIP` 和端口推导保留默认值（见 `标准/00-总览.md`）；无人值守暂缓（D12）。
-- 总控用短会话：只做派卡、派审、合并、处理待人定，开局只读 `lane-health.sh --summary` 和最近一份总控交接。
+- 总控用短会话：只做派卡、派审、合并、处理待人定，开局只读 `lane-health.sh --summary` 和最近一份总控交接；总控自己判断何时换会话，每做完一件事在末尾给人三行「▶ 下一步」，人只在开工、某个会话停下、合并了 PR 这三个时机找它（开场提示词见 `标准/30-总控.md` 第八节）。
 
 ### 2. 三层泳道隔离防线（不靠自觉，靠脚本与钩子）
 - **① 契约与卡片边界**：一卡一文件（`docs/任务卡/<卡号>.md`），front matter 是看板、依赖图、关键路径与范围检查的唯一数据源；双向通配重叠校验防止并行卡互相覆盖。
@@ -33,7 +33,7 @@
 ### 4. 一键接入、多技术栈预设与安全升级
 - **多技术栈预设**：内置 `split`（前后端分离）、`fullstack`（Next.js / Nuxt / Prisma 全栈单仓）、`backend`（Go / Python / Rust / Java 服务与 CLI）三套 `.lanes` 预设。
 - **新项目 & 存量项目双路径**：保护已有 Husky / lefthook `core.hooksPath` 不静默覆盖；支持 `@总控提交策略 auto|manual` 适配 GitHub 分支保护；支持无 `gh` / 非 GitHub 仓库直接按分支名审查与验收。
-- **可重复升级**：`install.sh <仓库> --upgrade` 仅刷新 `scripts/lane/`、`.githooks/pre-commit`、CI 与 `docs/流程/`，不覆盖 `.lanes`、`CLAUDE.md`、看板与业务卡片。
+- **可重复升级**：`install.sh <仓库> --upgrade` 仅刷新 `scripts/lane/`、`.githooks/pre-commit`、CI 与 `docs/流程/`，不覆盖 `.lanes`、`CLAUDE.md`、看板与业务卡片；项目改过 `lane-check.yml` 的 `runs-on`（如自托管 runner）时保留项目的那一行。
 - **零冲突资源推导**：端口号（含 `BE-03a`/`BE-03b` 拆卡偏移）、测试库名、worktree 路径均由卡号自动推导，不撞端口、不撞库。
 
 ---
@@ -60,7 +60,7 @@ ln -sfn ~/AIStudio/SwimmingLaneDev ~/.claude/skills/swimming-lane-dev
 新开一个 Antigravity / Claude Code / Codex 会话后即可直接自然语言调用：
 - **接入新/老项目**：「帮当前项目接入多泳道开发标准」（Skill 会自动探测技术栈、选预设、运行 `install.sh`、初始化 `.lanes` 与项目地图）
 - **升级已有项目**：「升级当前仓库的多泳道脚本和流程文档」
-- **总控派卡**：「看一下泳道健康度，按拉动顺序派下一张卡」（总控短会话，一件事一个）
+- **总控派卡**：「看一下泳道健康度，按拉动顺序派下一张卡」（或用第八节的开场提示词存成 `/zk`，直接输入 `/zk`）
 - **跨模型审查**：「指派 Codex 审查这个 PR / 分支」或「让 Claude 审一下当前的改动」
 
 > 仅需在单个项目内共享 Skill 时，也可以直接克隆或复制到该项目的 `.agents/skills/swimming-lane-dev/`。

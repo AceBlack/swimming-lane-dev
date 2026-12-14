@@ -5,7 +5,7 @@
 #   --preset <split|fullstack|backend>  .lanes 预设（默认 split 前后端分离）
 #   --agent <claude|agents|both>        写入 CLAUDE.md / AGENTS.md / 两者（默认 claude）
 #   --labels                            用 gh 在 GitHub 仓库建 待人定 / 补漏 标签（需已登录 gh）
-#   --upgrade                           升级已接入仓库：更新 scripts/lane/、.githooks/、CI 与 docs/流程/，不碰 .lanes 和业务文档
+#   --upgrade                           升级已接入仓库：更新 scripts/lane/、.githooks/、CI 与 docs/流程/，不碰 .lanes 和业务文档；lane-check.yml 的 runs-on 被项目改过时保留项目的
 #   --dry-run                           预览将执行的操作，不写入任何文件
 set -u
 src=$(cd "$(dirname "$0")" && pwd)
@@ -59,10 +59,27 @@ put() {  # put <源文件> <目标相对路径>
   fi
   if [ -e "$to" ]; then
     if [ "$upgrade" = 1 ] && is_upgradeable "$rel"; then
-      if cmp -s "$from" "$to" 2>/dev/null; then
+      # 项目改过 lane-check.yml 的 runs-on（如自托管 runner）时保留项目的那一行，其余按模板更新
+      local merged="" kept=""
+      if [ "$rel" = .github/workflows/lane-check.yml ]; then
+        local own tpl
+        own=$(grep -m1 -E '^[[:space:]]*runs-on:' "$to" 2>/dev/null)
+        tpl=$(grep -m1 -E '^[[:space:]]*runs-on:' "$from")
+        if [ -n "$own" ] && [ "$own" != "$tpl" ]; then
+          merged=$(OWN="$own" awk '!d && /^[[:space:]]*runs-on:/ { print ENVIRON["OWN"]; d = 1; next } { print }' "$from") \
+            && [ -n "$merged" ] || { echo "❌ 生成 $rel 失败" >&2; exit 1; }
+          kept=" （保留项目自定义的 runs-on）"
+        fi
+      fi
+      if [ -n "$merged" ]; then
+        printf '%s\n' "$merged" | cmp -s - "$to" 2>/dev/null && { skipped=$((skipped+1)); return; }
+      elif cmp -s "$from" "$to" 2>/dev/null; then
         skipped=$((skipped+1)); return
       fi
-      if [ "$dry" = 1 ]; then echo "  [预览] 更新：$rel"
+      if [ "$dry" = 1 ]; then echo "  [预览] 更新：$rel$kept"
+      elif [ -n "$merged" ]; then
+        printf '%s\n' "$merged" > "$to" || { echo "❌ 写入 $rel 失败" >&2; exit 1; }
+        echo "  更新：$rel$kept"
       else mkdir -p "$(dirname "$to")"; cp "$from" "$to"; echo "  更新：$rel"; fi
       updated=$((updated+1)); return
     fi

@@ -98,6 +98,9 @@ cards_all() {
 }
 # 依赖字段允许逗号、顿号或空格分隔
 card_list_field() { card_field "$1" "$2" | tr ',，、' '   '; }
+# card_req_ids <卡号>：「需求」字段里像编号的词：字母开头、只含字母数字下划线连字符，且至少有一个连字符和一个数字（如 REQ-012、SP-13、A1-B）。
+# 字段里的说明文字、单独的数字（如「第 1 项」）不当编号，免得匹配上需求表里序号相同的行
+card_req_ids() { card_list_field "$1" 需求 | tr ' \t' '\n\n' | grep -E '^[A-Za-z][A-Za-z0-9_-]*$' | grep -e '-' | grep '[0-9]'; }
 card_id_from_branch() { echo "$1" | sed -nE "s#^[a-z]+/($CARD_RE)-[a-z0-9-]+\$#\\1#p" | head -1; }
 
 # ---------- 由卡号推出的资源 ----------

@@ -81,6 +81,30 @@ out=$("$PKG_DIR/install.sh" "$r1" --upgrade 2>&1)
 assert_contains "$(cat "$r1/.lanes")" "# custom-keep" "--upgrade 保留 .lanes 自定义内容"
 assert_not_contains "$(cat "$r1/scripts/lane/lane-guard.sh")" "# old-script" "--upgrade 刷新 scripts/lane/"
 
+# --upgrade：项目改过 lane-check.yml 的 runs-on 时保留那一行，其余内容照模板更新
+lc="$r1/.github/workflows/lane-check.yml"
+own_ro="    runs-on: \${{ vars.CI_RUNNER == 'github' && 'ubuntu-latest' || fromJSON('[\"self-hosted\",\"wy-ci\"]') }}"
+OWN="$own_ro" awk '/^[[:space:]]*runs-on:/ { print ENVIRON["OWN"]; next } { print }' "$PKG_DIR/template/.github/workflows/lane-check.yml" | sed 's/timeout-minutes: 5/timeout-minutes: 9/' > "$lc.new" && mv "$lc.new" "$lc"
+before=$(cat "$lc")
+out=$("$PKG_DIR/install.sh" "$r1" --upgrade --dry-run 2>&1)
+assert_eq "$(cat "$lc")" "$before" "--upgrade --dry-run 遇到自定义 runs-on 也不写文件"
+assert_contains "$out" "[预览] 更新：.github/workflows/lane-check.yml （保留项目自定义的 runs-on）" "--upgrade --dry-run 预览注明保留 runs-on"
+out=$("$PKG_DIR/install.sh" "$r1" --upgrade 2>&1)
+assert_eq "$(grep -m1 'runs-on:' "$lc")" "$own_ro" "--upgrade 保留项目自定义的 lane-check runs-on"
+assert_contains "$(cat "$lc")" "timeout-minutes: 5" "--upgrade 仍按模板更新 lane-check.yml 的其余内容"
+assert_contains "$out" "保留项目自定义的 runs-on" "--upgrade 提示保留了 runs-on"
+expect=$(OWN="$own_ro" awk '/^[[:space:]]*runs-on:/ { print ENVIRON["OWN"]; next } { print }' "$PKG_DIR/template/.github/workflows/lane-check.yml")
+assert_eq "$(cat "$lc")" "$expect" "--upgrade 后 lane-check.yml 只有 runs-on 一行与模板不同"
+out=$("$PKG_DIR/install.sh" "$r1" --upgrade 2>&1)
+assert_not_contains "$out" "lane-check.yml" "--upgrade 再跑一次：已保留 runs-on 的文件不再报更新"
+printf '%s' "$expect" > "$lc"
+out=$("$PKG_DIR/install.sh" "$r1" --upgrade 2>&1)
+assert_contains "$out" "更新：.github/workflows/lane-check.yml" "--upgrade 按实际字节比较：只差末尾换行也会更新"
+assert_eq "$(tail -c 1 "$lc" | od -An -c | tr -d ' ')" '\n' "--upgrade 写回的 lane-check.yml 以换行结尾"
+printf 'name: x\n' > "$lc"
+"$PKG_DIR/install.sh" "$r1" --upgrade >/dev/null 2>&1
+assert_eq "$(cat "$lc")" "$(cat "$PKG_DIR/template/.github/workflows/lane-check.yml")" "--upgrade：项目文件没有 runs-on 时整份按模板更新"
+
 echo; echo "== 3. 完整业务流程（含远端 bare repo 模拟 PR 合并与分叉） =="
 bare="$TMP/origin.git"
 git init -q --bare -b main "$bare"
@@ -1010,6 +1034,18 @@ assert_contains "$cx" "（出自 docs/口径清单.md）" "派工说明注明口
 bk=$(cd "$p12" && bash scripts/lane/lane-board.sh --check 2>&1)
 assert_contains "$bk" "400-BE：需求编号 XX-99 找不到原文" "看板检查：卡片引用的需求编号找不到原文时告警"
 assert_not_contains "$bk" "需求编号 SP-13 找不到原文" "看板检查：表格行里的编号算找到"
+# 「需求」字段写了说明文字时，只按像编号的词取原文：单独的数字不能匹配上序号相同的表格行
+printf '| 1 | P-11 | 无关的待确认事项 |\n' >> "$p12/docs/口径清单.md"
+(cd "$p12" && bash scripts/lane/lane-status.sh 400-BE 开发中 "需求=总控交接 2026-12-13 待办第 1 项（人定：只做去缓存） SP-13" >/dev/null)
+cx=$(cd "$p12" && bash scripts/lane/lane-ctx.sh 400-BE 2>&1)
+assert_contains "$cx" "| SP-13 | 待办中心汇总各类待办 |" "需求字段夹说明文字时仍带出编号的原文"
+assert_not_contains "$cx" "无关的待确认事项" "需求字段里的「第 1 项」不会匹配序号为 1 的表格行"
+bk=$(cd "$p12" && bash scripts/lane/lane-board.sh --check 2>&1)
+assert_not_contains "$bk" "需求编号 1 找不到原文" "看板检查：说明文字里的数字不当需求编号"
+assert_not_contains "$bk" "需求编号 总控交接" "看板检查：说明文字不当需求编号"
+(cd "$p12" && bash scripts/lane/lane-status.sh 400-BE 开发中 "需求=REQ-012、AC-012-2 A1-B D13 57 2026-12-13「P4 A-1中 中-1" >/dev/null)
+ids=$(cd "$p12" && bash -c '. scripts/lane/lib.sh; card_req_ids 400-BE | tr "\n" " "' 2>&1)
+assert_eq "$ids" "REQ-012 AC-012-2 A1-B " "card_req_ids 只取带连字符和数字的编号（顿号分隔也认）"
 # ---- ⑥ 纯数字卡号不报端口告警 ----
 pw=$(lib_eval 'card_ports 259 2>&1 1>/dev/null')
 assert_eq "$pw" "" "纯数字卡号（259）不报「卡序号 ≥100」"

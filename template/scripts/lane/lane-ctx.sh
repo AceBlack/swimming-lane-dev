@@ -78,7 +78,7 @@ if [ -n "$id" ]; then
   echo
   echo "## 卡片 $CARD_DIR/$id.md"
   card_text "$id"
-  reqs=$(card_list_field "$id" 需求)
+  reqs=$(card_req_ids "$id")
   if [ -n "$reqs" ]; then
     echo; echo "## 引用的需求"
     for r in $reqs; do req_section "$r"; echo; done
