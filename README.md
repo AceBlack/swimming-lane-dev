@@ -15,7 +15,8 @@
 ### 默认轻装（决策 D13）
 - 核心默认开：一卡一 worktree、越界拦截（pre-commit 为主、CI 保险、实时守卫）、异构审查、卡片唯一事实源、低风险自动合并（先 dry-run）。
 - 可选（不是必做步骤）：看板文件、巡检 / 晨报、分段卡号、独立测试库；`@WIP` 和端口推导保留默认值（见 `标准/00-总览.md`）；无人值守暂缓（D12）。
-- 总控用短会话：只做派卡、派审、合并、处理待人定，开局只读 `lane-health.sh --summary` 和最近一份总控交接；总控自己判断何时换会话，每做完一件事在末尾给人三行「▶ 下一步」，人只在开工、某个会话停下、要合并 PR 这三个时机找它（说「合并 <卡号>」由总控执行合并）（开场提示词见 `标准/30-总控.md` 第八节）。
+- 总控是开发指挥（D14）：主动拆卡、分配代理和模型，让 Claude / Codex / Antigravity 多线并行（Codex / Antigravity 用 `lane-run.sh` 后台跑，Claude 开桌面版会话），跑完自动派审、自动退回修复；每次回复给现状加一个推荐的下一步，人只在批准方案、合并、待人定、异常时做决定（开场提示词见 `标准/30-总控.md` 第八节）。
+- 后台跑要用到 `codex` 和 `agy` 命令：macOS 上它们分别在 `ChatGPT.app/Contents/Resources/codex-cli/bin/codex` 和 `Gemini.app/Contents/Helpers/agy`，链到 PATH 上的目录即可（如 `ln -s <路径> ~/.local/bin/`，并把 `~/.local/bin` 加进 `~/.zprofile` 的 PATH）。
 
 ### 2. 三层泳道隔离防线（不靠自觉，靠脚本与钩子）
 - **① 契约与卡片边界**：一卡一文件（`docs/任务卡/<卡号>.md`），front matter 是看板、依赖图、关键路径与范围检查的唯一数据源；双向通配重叠校验防止并行卡互相覆盖。
@@ -26,7 +27,7 @@
 - **核心原则：绝不用写代码的同一个模型审自己的代码**（如 Claude 写 → Codex/Antigravity/Gemini 审；Antigravity 写 → Codex/Claude 审）。
 - **`lane-review.sh` 三通道自动衔接**：
   - **Agent HUD MCP 跨客户端派发**：`list_sessions` 找可达的常驻异构会话（Codex / Claude / Antigravity / DeepSeek / Kimi），`send_message` 发审查提示词（写明只读 worktree 的绝对路径）并回收结论；新 worktree 一般不在 HUD 可开会话的文件夹里，所以不靠 `start_session` 新开（决策 D12）。
-  - **本机异构 CLI 一键执行**：`lane-review.sh <PR|分支> --engine auto [--post]` 自动避开当前开发代理调用异构 CLI（`codex` / `claude` / `gemini`）。
+  - **本机异构 CLI 一键执行**：`lane-review.sh <PR|分支> --engine auto [--post]` 自动避开当前开发代理调用异构 CLI（`codex` / `agy` / `claude` / `gemini`）。
   - **人工会话兜底**：`--engine print` 输出只读 worktree 路径与最小审查提示词。
 - **大节点审查**：G2 单卡送审按 `@自动派发`（默认 G2）直接派异构审查；`@自动审查提示`（默认 G0 G1 G4）在 PRD 定稿、架构/契约冻结、批次发布前，或同一问题连修 2 轮未果时，Skill 自动提示是否立即指派异构模型独立审查。
 

@@ -336,7 +336,11 @@ cat > "$fake_bin/claude" <<'EOF'
 cat >/dev/null
 echo "REVIEW_BY=claude"
 EOF
-chmod +x "$fake_bin/codex" "$fake_bin/claude"
+cat > "$fake_bin/agy" <<'EOF2'
+#!/usr/bin/env bash
+echo "REVIEW_BY=antigravity"
+EOF2
+chmod +x "$fake_bin/codex" "$fake_bin/claude" "$fake_bin/agy"
 
 # 老项目（.lanes 没有 @泳道代理）：写代码的代理由 LANE_CURRENT_AGENT 决定
 sed -i.bak '/^@泳道代理/d' "$repo/.lanes" && rm -f "$repo/.lanes.bak"
@@ -346,11 +350,11 @@ rev_from_claude=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=claude
 assert_contains "$rev_from_claude" "REVIEW_BY=codex" "Claude 发起 auto 审查自动派给 Codex"
 
 rev_from_codex=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=codex bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
-assert_contains "$rev_from_codex" "REVIEW_BY=claude" "Codex 发起 auto 审查自动避开自身派给 Claude"
+assert_contains "$rev_from_codex" "REVIEW_BY=antigravity" "Codex 发起 auto 审查自动避开自身，按审查矩阵派给 Antigravity"
 git -C "$repo" checkout -q -- .lanes
 # 配置了 @泳道代理（后端=codex）：以卡片代理为准，LANE_CURRENT_AGENT 不再决定审查方
 rev_by_card=$(cd "$repo" && PATH="$fake_bin:$PATH" LANE_CURRENT_AGENT=claude bash scripts/lane/lane-review.sh feat/BE-01-user-bind --engine auto 2>&1)
-assert_contains "$rev_by_card" "REVIEW_BY=claude" "有 @泳道代理 时按卡片代理（codex）选审查方 claude"
+assert_contains "$rev_by_card" "REVIEW_BY=antigravity" "有 @泳道代理 时按卡片代理（codex）选审查方 antigravity"
 
 # 校验 SKILL.md frontmatter
 [ -f "$PKG_DIR/SKILL.md" ] && grep -q '^name: swimming-lane-dev$' "$PKG_DIR/SKILL.md" && grep -q '^description:' "$PKG_DIR/SKILL.md" \
@@ -437,9 +441,9 @@ assert_eq "$(lib_eval 'cards_all | tr "\n" " "')" "256-BE 256-CT 256-FE 256b-BE 
 assert_eq "$(lib_eval 'card_agent 256-BE')" "codex" "卡片未写代理时按 @泳道代理 取（后端 → codex）"
 assert_eq "$(lib_eval 'card_agent 256-FE')" "antigravity" "卡片「代理」覆盖泳道默认值"
 assert_eq "$(lib_eval 'card_agent 256-CT')" "claude" "契约段默认 claude"
-assert_eq "$(lib_eval 'review_agent_for codex')" "claude" "审查矩阵：codex 写 → claude 审"
+assert_eq "$(lib_eval 'review_agent_for codex')" "antigravity" "审查矩阵：codex 写 → antigravity 审"
 assert_eq "$(lib_eval 'review_agent_for claude')" "codex" "审查矩阵：claude 写 → codex 审"
-assert_eq "$(lib_eval 'review_agent_for antigravity')" "claude" "审查矩阵：antigravity 写 → claude 审"
+assert_eq "$(lib_eval 'review_agent_for antigravity')" "codex" "审查矩阵：antigravity 写 → codex 审"
 sed -i.bak 's/^@审查矩阵 .*/@审查矩阵    codex=codex/' "$v3/.lanes" && rm -f "$v3/.lanes.bak"
 r=$(lib_eval 'review_agent_for codex')
 case " claude antigravity gemini " in *" $r "*) ok "矩阵和默认审查代理都等于写代码的代理时，换成合法的异构代理（${r}）";; *) bad "防自审回退结果不合法：「${r}」";; esac
@@ -452,15 +456,15 @@ assert_eq "$(echo "$p_vals" | sort -u | grep -c .)" "8" "同一功能各段、�
 assert_eq "$(lib_eval 'card_id_from_branch feat/256-BE-workorder')" "256-BE" "从分支名反查分段卡号"
 
 new_out=$(cd "$v3" && bash scripts/lane/lane-new.sh 256-BE 2>&1)
-assert_contains "$new_out" "用【codex】打开新会话" "lane-new 提示用卡片代理开会话"
-assert_contains "$new_out" "审查将交给 claude" "lane-new 提示审查方"
-assert_contains "$new_out" "桌面端：在 codex 桌面端新建会话" "lane-new 以桌面端开会话为主提示"
+assert_contains "$new_out" "由【codex】写" "lane-new 提示由卡片代理写"
+assert_contains "$new_out" "审查将交给 antigravity" "lane-new 提示审查方"
+assert_contains "$new_out" "后台跑：scripts/lane/lane-run.sh" "lane-new 对 codex 的卡提示后台跑 lane-run"
 assert_contains "$new_out" "feat/256-BE-workorder" "分段卡分支名"
 assert_eq "$(lane_v3=$(cd "$TMP/v3app-256-BE" && awk -F= '$1=="代理"{print $2}' .lane); echo "$lane_v3")" "codex" ".lane 记录代理"
 chk_out=$(cd "$TMP/v3app-256-BE" && bash scripts/lane/lane-check.sh 2>&1)
 assert_contains "$chk_out" "✅ 分支名 feat/256-BE-workorder" "lane-check 认可分段卡分支名"
 rev_out=$(cd "$v3" && bash scripts/lane/lane-review.sh feat/256-BE-workorder --engine print 2>&1)
-assert_contains "$rev_out" "建议审查代理：claude（避开开发代理：codex）" "lane-review 按卡片实际代理查审查矩阵"
+assert_contains "$rev_out" "建议审查代理：antigravity（避开开发代理：codex）" "lane-review 按卡片实际代理查审查矩阵"
 
 # 代理取值校验
 mk_card 257-BE 后端 "server/contract/*" Codex
@@ -744,7 +748,7 @@ plan=$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)
 assert_contains "$plan" "⏸ 300-BE 交人合并" "巡检：待合并卡评估自动合并，不满足时交人"
 assert_not_contains "$plan" "已自动合并 · " "（对照）只看小结行"
 assert_not_contains "$plan" "✅ 300-BE 已自动合并" "dry-run 输出里的「今日已自动合并 0 个」不再被误判为已合并"
-assert_contains "$plan" "派审 301-BE → claude" "巡检：待审查卡按审查矩阵派审（后端 codex 写 → claude 审）"
+assert_contains "$plan" "派审 301-BE → antigravity" "巡检：待审查卡按审查矩阵派审（后端 codex 写 → antigravity 审）"
 assert_contains "$plan" "当前应为 @$H301" "派审时给出要记录的审查派发字段（以远端分支的当前提交为准）"
 assert_contains "$plan" "302-FE 修复中但没有带提交的审查结论" "修复中缺结论时告警"
 assert_contains "$plan" "验收 303-BE：lane-new.sh --accept 9" "巡检：待验收卡给出验收命令"
@@ -767,7 +771,7 @@ assert_contains "$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)" "退修 
 git -C "$p11" commit -q --allow-empty -m "fix" --no-verify && git -C "$p11" push -q -f origin HEAD:feat/302-FE-t302fe HEAD:feat/301-BE-t301be
 moved=$(cd "$p11" && bash scripts/lane/lane-patrol.sh 2>&1)
 assert_contains "$moved" "送审 302-FE：修复后已有新提交" "修复后有新提交：提示送审而不是再退修"
-assert_contains "$moved" "派审 301-BE → claude" "派审后又有新提交：重新派审"
+assert_contains "$moved" "派审 301-BE → antigravity" "派审后又有新提交：重新派审"
 git -C "$p11" reset -q --hard HEAD~1 && git -C "$p11" checkout -q -- docs
 git -C "$p11" push -q -f origin feat/301-BE-t301be feat/302-FE-t302fe
 before=$(snap)
@@ -1382,6 +1386,121 @@ st14 BE-25 25; subinit "$TMP/p14-BE-25"; git -C "$TMP/p14-BE-25" submodule deini
 nl25="$TMP/p14-BE-25/proto/$(printf '\n_')"; nl25=${nl25%_}; echo x > "$nl25"
 o=$(cd "$p14" && env PATH="$TMP/gh-empty:$PATH" bash scripts/lane/lane-done.sh BE-25 --merged 2>&1); r=$?
 [ "$r" -ne 0 ] && [ -f "$nl25" ] && ok "收尾：只有换行名文件的子模块目录不当成空" || bad "换行名文件被删（rc=${r}）：$o"
+
+echo; echo "== 15. 三代理分工：后台派卡 lane-run.sh、@代理模型、Antigravity 审查 =="
+p15="$TMP/p15"; init_repo "$p15"; "$PKG_DIR/install.sh" "$p15" >/dev/null
+now15=$(date '+%Y-%m-%d %H:%M')
+mk15() {  # <卡号> <泳道> <可改> [额外行…]
+  local id="$1" ln="$2" pa="$3"; shift 3
+  { echo "---"; echo "卡号: $id"; echo "标题: 试 $id"; echo "短名: t$(echo "$id" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
+    echo "泳道: $ln"; echo "状态: 就绪"; echo "状态时间: $now15"; echo "需求:"; echo "可改: $pa"
+    echo "验收命令: echo ok"; echo "测试库: 否"; echo "估时: 1d"; for l in "$@"; do echo "$l"; done; echo "---"; } > "$p15/docs/任务卡/$id.md"
+}
+mk15 500-BE 后端 "server/a/*"
+mk15 501-FE 前端 "web/a/*" "模型: gemini-4-neon-xhigh"
+mk15 502-CT 契约 "api/a/*"
+mk15 503-FE 前端 "web/b/*"
+git -C "$p15" add -A && git -C "$p15" commit -q -m "chore: 三代理用例" --no-verify
+l15() { (cd "$p15" && bash -c ". scripts/lane/lib.sh; $1" 2>&1); }
+assert_eq "$(l15 'card_agent 500-BE')/$(l15 'card_agent 501-FE')/$(l15 'card_agent 502-CT')" "codex/antigravity/claude" "默认分工：后端 codex、前端 antigravity、契约 claude"
+assert_eq "$(l15 'review_agent_for codex')/$(l15 'review_agent_for antigravity')/$(l15 'review_agent_for claude')" "antigravity/codex/codex" "默认审查矩阵：codex→antigravity、antigravity→codex、claude→codex"
+assert_eq "$(l15 'card_model 501-FE antigravity')" "gemini-4-neon-xhigh" "模型：卡片「模型」优先"
+assert_eq "$(l15 'card_model 503-FE antigravity')" "gemini-4-neon-high" "模型：卡片没写按 @代理模型"
+assert_eq "$(l15 'card_model 500-BE codex')" "" "模型：@代理模型 没写的代理为空（用命令行默认）"
+assert_eq "$(l15 'agent_bin antigravity')/$(l15 'agent_bin codex')" "agy/codex" "antigravity 的命令行是 agy"
+for c in 500-BE 501-FE 502-CT 503-FE; do (cd "$p15" && bash scripts/lane/lane-new.sh "$c" --no-commit >/dev/null 2>&1) || bad "lane-new $c 失败"; done
+# 假 codex / agy：记录参数，在工作目录写一个可改范围内的文件并提交；FAKE_BLOCK 写 BLOCKED.md，FAKE_NOOP 什么都不做
+fb15="$TMP/fake-bin15"; mkdir -p "$fb15"; FAKE15_LOG="$TMP/fake15.log"; export FAKE15_LOG
+cat > "$fb15/codex" <<'EOF'
+#!/usr/bin/env bash
+echo "codex $*" >> "$FAKE15_LOG"; d=.; while [ $# -gt 0 ]; do [ "$1" = -C ] && d="$2"; shift; done; cat > "$d/.prompt"
+cd "$d" && mv .prompt .prompt-seen && echo .prompt-seen >> "$(git rev-parse --git-common-dir)/info/exclude"
+[ -n "${FAKE_NOOP:-}" ] && exit 0
+[ -n "${FAKE_BLOCK:-}" ] && { echo "需求不清" > BLOCKED.md; exit 0; }
+[ -n "${FAKE_SWITCH:-}" ] && git checkout -q -b 别的分支
+[ -n "${FAKE_AMEND:-}" ] && git commit -q --amend -m "改写" --no-verify --allow-empty
+mkdir -p server/a && echo $$ >> server/a/x.txt && git add server/a/x.txt && git commit -q -m "feat: 假 codex" --no-verify
+[ -n "${FAKE_BADPATH:-}" ] && { mkdir -p web/z && echo y > web/z/y.txt && git add web/z/y.txt && git commit -q -m "feat: 越界" --no-verify; }
+[ -n "${FAKE_COMMITBLOCK:-}" ] && { echo 卡住 > BLOCKED.md && git add -f BLOCKED.md && git commit -q -m "wip" --no-verify && git rm -q BLOCKED.md && git commit -q -m "rm" --no-verify; }
+[ -n "${FAKE_FAIL:-}" ] && exit 7
+exit 0
+EOF
+cat > "$fb15/agy" <<'EOF'
+#!/usr/bin/env bash
+a=agy; skip=0; for x in "$@"; do if [ "$skip" = 1 ]; then a="$a <提示词>"; skip=0; continue; fi; [ "$x" = -p ] && skip=1; a="$a $x"; done; echo "$a" >> "$FAKE15_LOG"
+case " $* " in *" --mode plan "*)
+  [ -n "${FAKE_DENY:-}" ] && { echo "jetski: no output produced — a tool required the \"command\" permission"; exit 0; }
+  printf '%s' "$2" > "$FAKE15_LOG.prompt"; echo "REVIEW_BY=antigravity"; exit 0;; esac
+[ -n "${FAKE_BLOCK:-}" ] && { echo "要人定" > BLOCKED.md; exit 0; }
+mkdir -p web/a && echo $$ >> web/a/x.txt && git add web/a/x.txt && git commit -q -m "feat: 假 agy" --no-verify
+if [ -n "${FAKE_NOOUT:-}" ]; then echo 'jetski: no output produced — a tool required the "command" permission'; else echo "已完成并提交"; fi
+exit 0
+EOF
+chmod +x "$fb15/codex" "$fb15/agy"
+run15() { : > "$FAKE15_LOG"; (cd "$p15" && env PATH="$fb15:$PATH" "${@:2}" bash scripts/lane/lane-run.sh $1 2>&1); }
+o=$(run15 "502-CT"); r=$?
+[ "$r" = 5 ] && printf '%s' "$o" | grep -qF "总控在桌面版开会话" && ok "lane-run：claude 的卡退出码 5，提示用桌面版会话" || bad "claude 的卡处理不对（rc=${r}）：$o"
+o=$(run15 "501-FE --dry-run"); r=$?
+[ "$r" = 0 ] && printf '%s' "$o" | grep -qF -- "--model 'gemini-4-neon-xhigh'" && printf '%s' "$o" | grep -qF '"command(git add)","command(git commit)"' && [ ! -s "$FAKE15_LOG" ] \
+  && ok "lane-run --dry-run：带卡片模型和 @后台放行，不真跑" || bad "dry-run 不对（rc=${r}）：$o"
+o=$(run15 "500-BE"); r=$?
+[ "$r" = 0 ] && printf '%s' "$o" | grep -qF "新提交 1 个" && printf '%s' "$o" | grep -qF "没有远端" && grep -q -- "--sandbox workspace-write" "$FAKE15_LOG" \
+  && ok "lane-run：codex 在沙箱里做完提交，没有远端时只本地提交" || bad "codex 后台派卡失败（rc=${r}）：$o"
+grep -q -- "--add-dir $(cd "$p15/.git" && pwd -P)" "$FAKE15_LOG" && ok "lane-run：把主仓库 .git 加进 codex 可写目录（worktree 才能提交）" || bad "codex 没拿到 .git 可写目录：$(cat "$FAKE15_LOG")"
+o=$(run15 "501-FE --model gemini-4-neon-low"); r=$?
+[ "$r" = 0 ] && grep -q -- "--mode accept-edits" "$FAKE15_LOG" && grep -q -- "--model gemini-4-neon-low" "$FAKE15_LOG" \
+  && ok "lane-run：antigravity 用 accept-edits，--model 覆盖卡片模型" || bad "antigravity 后台派卡不对（rc=${r}）：$o"
+o=$(run15 "503-FE" FAKE_BLOCK=1); r=$?
+[ "$r" = 3 ] && printf '%s' "$o" | grep -qF "要人定" && ok "lane-run：代理写了 BLOCKED.md 退出码 3 并给出原因" || bad "BLOCKED 处理不对（rc=${r}）：$o"
+o=$(run15 "503-FE"); r=$?
+[ "$r" = 2 ] && printf '%s' "$o" | grep -qF "BLOCKED.md 还在" && ok "lane-run：BLOCKED.md 没处理不重跑" || bad "BLOCKED.md 残留时仍重跑（rc=${r}）：$o"
+rm -f "$TMP/p15-503-FE/BLOCKED.md"
+o=$(run15 "500-BE --note 修掉空指针"); r=$?
+[ "$r" = 0 ] && grep -q "修掉空指针" "$TMP/p15-500-BE/.prompt-seen" 2>/dev/null && ok "lane-run --note：补充说明进了派工提示" || bad "--note 没进提示（rc=${r}）：$o"
+o=$(run15 "500-BE" FAKE_NOOP=1); r=$?
+[ "$r" = 4 ] && printf '%s' "$o" | grep -qF "没有新提交" && ok "lane-run：跑完没有新提交退出码 4" || bad "无提交处理不对（rc=${r}）：$o"
+o=$(run15 "500-BE" FAKE_FAIL=1); r=$?
+[ "$r" = 1 ] && printf '%s' "$o" | grep -qF "已有 1 个本地提交，不推送" && ok "lane-run：代理失败但已有提交时退出码 1、不推送" || bad "代理失败处理不对（rc=${r}）：$o"
+b15=$(l15 'card_field 500-BE 分支'); h15=$(git -C "$TMP/p15-500-BE" rev-parse HEAD)
+o=$(run15 "500-BE" FAKE_SWITCH=1); r=$?
+[ "$r" = 1 ] && printf '%s' "$o" | grep -qF "切离了卡片分支" && ok "lane-run：代理切走分支时不推送" || bad "切分支没拦（rc=${r}）：$o"
+git -C "$TMP/p15-500-BE" checkout -q "$b15" && git -C "$TMP/p15-500-BE" branch -q -D 别的分支
+o=$(run15 "500-BE" FAKE_COMMITBLOCK=1); r=$?
+[ "$r" = 3 ] && printf '%s' "$o" | grep -qF "分支历史里有 BLOCKED.md" && ok "lane-run：BLOCKED.md 进了提交历史时不推送" || bad "提交了 BLOCKED.md 没拦（rc=${r}）：$o"
+o=$(run15 "500-BE"); r=$?
+[ "$r" = 3 ] && ok "lane-run：上一轮提交过 BLOCKED.md，重跑时也拦下" || bad "重跑漏检历史里的 BLOCKED.md（rc=${r}）：$o"
+git -C "$TMP/p15-500-BE" reset -q --hard "$h15"
+o=$(run15 "500-BE" FAKE_AMEND=1); r=$?
+[ "$r" = 1 ] && printf '%s' "$o" | grep -qF "改写了运行前的提交历史" && ok "lane-run：代理 --amend 改写已有提交时不推送" || bad "--amend 没拦（rc=${r}）：$o"
+git -C "$TMP/p15-500-BE" reset -q --hard "$h15"
+o=$(run15 "500-BE" FAKE_BADPATH=1); r=$?
+[ "$r" = 1 ] && printf '%s' "$o" | grep -qF "lane-check 没过" && ok "lane-run：代理绕过钩子越界提交时，推送前的 lane-check 拦下" || bad "越界提交没拦（rc=${r}）：$o"
+git -C "$TMP/p15-500-BE" reset -q --hard "$h15"
+o=$(run15 "501-FE" FAKE_NOOUT=1); r=$?
+[ "$r" = 1 ] && printf '%s' "$o" | grep -qF "agy 中途停了" && ok "lane-run：agy 命令被拒中止（退出码 0）时不推送半成品" || bad "agy 中止没拦（rc=${r}）：$o"
+git -C "$TMP/p15-501-FE" reset -q --hard HEAD~1
+# 有远端 + gh：推分支、开 PR
+git init -q --bare "$TMP/p15-remote.git" && git -C "$p15" remote add origin "$TMP/p15-remote.git" && git -C "$p15" push -q origin main
+cat > "$fb15/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $*" >> "$FAKE15_LOG"
+case "$1 $2" in "repo view") exit 0;; "pr list") [ -f "$FAKE15_LOG.pr" ] && echo 42; exit 0;; "pr create") : > "$FAKE15_LOG.pr"; exit 0;; esac
+EOF
+chmod +x "$fb15/gh"
+o=$(run15 "501-FE"); r=$?
+b501=$(l15 'card_field 501-FE 分支')
+[ "$r" = 0 ] && printf '%s' "$o" | grep -qF "已推送并开 PR #42" && git -C "$TMP/p15-remote.git" rev-parse -q --verify "refs/heads/$b501" >/dev/null && grep -q "pr create --head $b501 --base main" "$FAKE15_LOG" \
+  && ok "lane-run：有远端时推分支并用 gh 开 PR" || bad "推送开 PR 不对（rc=${r}）：$o $(cat "$FAKE15_LOG")"
+# 审查：codex 写的后端卡默认交给 antigravity，用 plan 模式只读审
+git -C "$TMP/p15-500-BE" push -q origin "HEAD:refs/heads/$b15"
+: > "$FAKE15_LOG"
+o=$(cd "$p15" && env PATH="$fb15:$PATH" bash scripts/lane/lane-review.sh "$(l15 'card_field 500-BE 分支')" --engine auto 2>&1)
+assert_contains "$o" "REVIEW_BY=antigravity" "lane-review：codex 写的卡自动派给 antigravity 审"
+grep -q -- "--mode plan --sandbox" "$FAKE15_LOG" && ok "lane-review：antigravity 审查用 plan 模式加沙箱" || bad "antigravity 审查不是只读：$(cat "$FAKE15_LOG")"
+grep -q -- "--model gemini-4-neon-high" "$FAKE15_LOG" && ! grep -q 'command(find)' "$FAKE15_LOG" && ok "lane-review：没指定 --model 时用 @代理模型，只读白名单不含 find" || bad "审查模型或白名单不对：$(cat "$FAKE15_LOG")"
+grep -q "改动（相对" "$FAKE15_LOG.prompt" && grep -q "server/a/x.txt" "$FAKE15_LOG.prompt" && ok "lane-review：antigravity 提示词里附了改动全文" || bad "antigravity 提示词没附改动全文"
+o=$(cd "$p15" && env PATH="$fb15:$PATH" FAKE_DENY=1 bash scripts/lane/lane-review.sh "$(l15 'card_field 500-BE 分支')" --engine auto 2>&1); r=$?
+[ "$r" -ne 0 ] && printf '%s' "$o" | grep -qF "没有出结论" && ok "lane-review：antigravity 命令被拒没出结论时报失败，不当成审查通过" || bad "agy 没出结论却没报错（rc=${r}）：$o"
 
 echo
 echo "==============================="

@@ -4,7 +4,7 @@
 # 用法：
 #   lane-review.sh <PR号|分支名> [选项]
 # 选项：
-#   --engine <auto|codex|claude|gemini|print>  审查引擎（默认 auto：按 @审查矩阵 选与写代码代理不同的可用 CLI；无 CLI 时退化为 print）
+#   --engine <auto|codex|claude|antigravity|gemini|print>  审查引擎（默认 auto：按 @审查矩阵 选与写代码代理不同的可用 CLI；无 CLI 时退化为 print）
 #   --model <模型名>                           传给 CLI 引擎的模型参数（可选）
 #   --post                                     若目标是 GitHub PR 号，自动把审查结论发到 PR 评论
 #   --prompt-only                              只输出纯提示词正文（便于通过 Agent HUD send_message 发给常驻审查会话或其他 Agent 转发）
@@ -28,8 +28,8 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$target" ] && { usage; exit 2; }
 case "$engine" in
-  auto|codex|claude|gemini|print) ;;
-  *) die "未知 --engine「${engine}」，可选：auto | codex | claude | gemini | print" ;;
+  auto|codex|claude|antigravity|gemini|print) ;;
+  *) die "未知 --engine「${engine}」，可选：auto | codex | claude | antigravity | gemini | print" ;;
 esac
 
 # 1. 定位或创建只读审查 worktree（若已存在则复用，避免重复创建报错）
@@ -122,12 +122,12 @@ pick_engine() {
   local avoid pref cand
   avoid="$dev_agent"
   pref="$review_pref"
-  for cand in "$pref" codex claude gemini; do
+  for cand in "$pref" codex claude antigravity gemini; do
     [ -z "$cand" ] && continue
     [ "$cand" = "$avoid" ] && continue
     case "$cand" in
-      codex|claude|gemini)
-        if command -v "$cand" >/dev/null 2>&1; then
+      codex|claude|antigravity|gemini)
+        if command -v "$(agent_bin "$cand")" >/dev/null 2>&1; then
           echo "$cand"; return 0
         fi
         ;;
@@ -159,9 +159,10 @@ if [ "$chosen" = print ]; then
 fi
 
 # 4. 执行本地 CLI 跨模型只读审查
-command -v "$chosen" >/dev/null 2>&1 || die "找不到 CLI「${chosen}」；可改用 --engine print 配合 Agent HUD / 桌面端派发"
+[ -z "$model" ] && model=$(agent_model "$chosen")   # 没指定 --model 时用 @代理模型
+command -v "$(agent_bin "$chosen")" >/dev/null 2>&1 || die "找不到 CLI「$(agent_bin "$chosen")」；可改用 --engine print 配合 Agent HUD / 桌面端派发"
 out_file=$(mktemp)
-trap 'rm -f "$prompt_file" "$out_file"; priv_cleanup' EXIT
+trap 'rm -f "$prompt_file" "$prompt_file.agy" "$prompt_file.diff" "$out_file" "$out_file.err"; priv_cleanup' EXIT
 
 echo "== 正在调用 ${chosen}${model:+ ($model)} 进行只读审查（worktree：${wt}）=="
 set -o pipefail
@@ -183,6 +184,38 @@ case "$chosen" in
         claude -p --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr diff:*)" < "$prompt_file"
       fi
     ) | tee "$out_file" || rc=$?
+    ;;
+  antigravity)
+    # plan 模式不改文件，--sandbox 限制终端；后台不能弹窗，只放行只读的 git 和查看命令
+    ro='{"permissions":{"allow":["command(git diff)","command(git log)","command(git show)","command(git status)","command(cat)","command(ls)","command(grep)","command(head)","command(tail)","command(git ls-files)","command(wc)"]}}'
+    # 后台只要有一条命令没放行，agy 就整次不出结果：把改动全文附进提示词，尽量不让它跑命令
+    base=$(git -C "$wt" merge-base HEAD "$BASE_REF" 2>/dev/null) || base=""
+    {
+      cat "$prompt_file"
+      if [ -n "$base" ]; then
+        echo; echo "## 改动（相对 ${BASE_REF}，已附上：直接看这里，尽量不要运行命令）"
+        git -C "$wt" diff --stat "$base" HEAD > "$prompt_file.diff"
+        echo '```'; head -n 200 "$prompt_file.diff"; echo '```'
+        git -C "$wt" diff "$base" HEAD > "$prompt_file.diff"
+        echo '```diff'
+        if [ "$(wc -c < "$prompt_file.diff")" -gt 120000 ]; then
+          head -c 120000 "$prompt_file.diff" | sed '$d'; echo '```'
+          echo "（diff 超过 120 KB 已截断：按上面的文件清单，用 git diff ${base} HEAD -- <路径> 看关键文件）"
+        else
+          cat "$prompt_file.diff"; echo '```'
+        fi
+      fi
+    } > "$prompt_file.agy"
+    (
+      cd "$wt" || exit 2
+      agy -p "$(cat "$prompt_file.agy")" --mode plan --sandbox --settings "$ro" ${model:+--model "$model"} < /dev/null
+    ) 2>"$out_file.err" | tee "$out_file" || rc=$?
+    [ -s "$out_file.err" ] && cat "$out_file.err" >&2
+    rm -f "$prompt_file.agy" "$prompt_file.diff"
+    if [ "$rc" -eq 0 ] && { [ ! -s "$out_file" ] || grep -Eq '^(jetski: )?no output produced' "$out_file" "$out_file.err"; }; then
+      echo "⚠️  Antigravity 后台审查没有出结论（多半是有命令没放行）：换 --engine codex，或 --engine print 交给会话审" >&2
+      rc=1
+    fi
     ;;
   gemini)
     (

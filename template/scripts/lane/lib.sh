@@ -217,6 +217,12 @@ review_target_sha() {
 }
 # card_agent <卡号>：明确指定的代理 → 「@默认开发代理」
 card_agent() { local a; a=$(card_agent_set "$1"); echo "${a:-$(cfg 默认开发代理 claude)}"; }
+# agent_bin <代理>：该代理的命令行（antigravity → agy，其余同名）
+agent_bin() { case "$1" in antigravity) echo agy;; *) echo "$1";; esac; }
+# agent_model <代理>：「@代理模型」里该代理的默认模型；空 = 命令行自己的默认
+agent_model() { kv "$(cfg 代理模型)" "$1"; }
+# card_model <卡号> [代理]：卡片「模型」→「@代理模型」（代理缺省取实际写代码的代理）
+card_model() { local m a="${2:-}"; m=$(card_field "$1" 模型); [ -z "$a" ] && a=$(card_dev_agent "$1"); echo "${m:-$(agent_model "$a")}"; }
 # review_agent_for <写代码的代理>：「@审查矩阵」→「@默认审查代理」；结果绝不等于写代码的代理
 review_agent_for() {
   local dev="$1" r c

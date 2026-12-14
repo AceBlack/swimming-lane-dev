@@ -166,6 +166,10 @@
   - [ ] 物业升级卡（R3 开工前开，走 PR，让一周对比从新规则开始）：`install.sh --upgrade` 预览会更新 lib.sh、lane-ctx.sh、lane-board.sh（需求只按编号取原文）、00-总览、30-总控（自判换会话、三行下一步、关 strict 前提）、40-开发；`lane-check.yml` 的 runs-on 保留不动。
   - [ ] ⑤ Codex 试点前置：Agent HUD 的 codex `start_session` 只能在 Codex 打开过的文件夹开会话，新 worktree `Wis-property-NNN` 不在列表里（物业总控交接 2026-12-14 续一）。试点前要人在 Codex 应用里打开该 worktree，或在 Agent HUD 设置里加可开目录；核实后写进标准包的 Codex 接入说明。`lane-new.sh` 写的会话权限只对 Claude Code 生效，Codex 沙箱另看。
 
+- [x] D14 总控指挥 + 三代理并行（2026-12-14）：新增 `lane-run.sh`（Codex / Antigravity 后台派卡，`--model`、`--note`、`--no-pr`、`--dry-run`，退出码 0/1/2/3/4/5）；`lane-review.sh` 加 `antigravity` 引擎（`agy -p --mode plan --sandbox`）并按 `@代理模型` 选模型；`.lanes` 默认分工改为后端 codex、前端 / 测试 / 文档 antigravity、需求 / 架构 / 契约 / 运维 claude，审查矩阵 claude→codex、codex→antigravity、antigravity→codex，新增 `@代理模型`、`@后台放行`；卡片模板加「模型:」；30-总控 第八节改为「总控怎么指挥」，去掉三行「▶」和三时机；本机 `codex`、`agy` 链到 `~/.local/bin` 并加进 PATH。test.sh 375/375
+  - [ ] Codex 额度恢复后用真实 `codex exec` 跑一次 `lane-run.sh`（临时仓库试跑的卡 B 当时额度用完）
+  - [ ] 物业重启前开升级卡：带入 D14 脚本和 `.lanes` 分工（后端 codex、前端 / 测试 / 文档 antigravity，`@代理模型`、`@后台放行` 里加物业的构建测试命令）
+
 ## 待实现（v3，见 plan.md）
 - [x] D1 `@泳道代理` / `@审查矩阵` / 卡片 `代理:`；lane-review.sh 按卡片实际代理选审查方（见上方第一阶段）
 - [x] D3 SKILL.md 与 30-总控.md 写入授权包；`.lanes` 新增 `@自动派发`，`@自动审查提示` 收窄为 G0 G1 G4

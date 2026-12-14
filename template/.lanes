@@ -49,8 +49,10 @@
 @总控提交策略 auto                    # auto（直接提交到主分支）| manual（改完文件不自动提交，适合分支保护攒 PR）
 @默认开发代理 claude                  # 卡片和 @泳道代理 都没写时的兜底：claude | codex | antigravity | gemini
 @默认审查代理 codex                   # @审查矩阵 没写到时的兜底审查方
-@泳道代理    需求=claude 架构=claude 契约=claude 后端=codex 前端=claude 测试=codex 运维=codex 文档=claude   # 写代码的代理；卡片「代理:」可覆盖；有设计稿可拆 UI 泳道并设 UI=antigravity
-@审查矩阵    claude=codex codex=claude antigravity=claude gemini=claude   # 写代码的代理 → 审查代理，谁写都不审自己
+@泳道代理    需求=claude 架构=claude 契约=claude 后端=codex 前端=antigravity 测试=antigravity 运维=claude 文档=antigravity   # 写代码的代理；卡片「代理:」可覆盖。Claude 管判断（总控、需求、契约），Codex 管后端，Antigravity 是主力（前端、测试、文档）
+@审查矩阵    claude=codex codex=antigravity antigravity=codex gemini=codex   # 写代码的代理 → 审查代理，谁写都不审自己
+@代理模型    antigravity=gemini-4-neon-high   # 各代理后台运行的默认模型（空 = 该命令行自己的默认），写代码（lane-run.sh）和审查（lane-review.sh）都用；卡片「模型:」可覆盖写代码的模型，--model 临时覆盖
+@后台放行    git add, git commit, git status, git diff, git log, git show, ls, cat, head, tail, grep, pwd, mkdir, bash scripts/lane/lane-check.sh   # lane-run.sh 后台跑 Antigravity 时放行的命令前缀（逗号分隔，可多个词；不能弹窗问人）。加上项目的构建、测试命令，如 npm test, mvn test；不要放 find、sed、宽泛的 git 或 bash（能绕过白名单）
 @段端口基数  前端=20000 后端=40000   # 分段卡号（256-BE）的端口：基数 + ((功能号 % 500) × 4 + 拆卡字母) × 10 + 段的开发线序号
 @自动审查提示 G0 G1 G4                # 到这些门禁停下来问人是否派异构审查（G2 已由 @自动派发 接管）
 @自动派发    G2                      # 到这些门禁直接派异构审查、不再询问（D3 授权包）

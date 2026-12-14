@@ -246,12 +246,13 @@ else
 fi
 title=$(card_field "$id" 标题)
 echo
-echo "下一步：在 $wt 用【${agent}】打开新会话，模型档位【$(card_tier "$id")】，流程【$(card_flow "$id")】（审查将交给 $(review_agent_for "$agent")）"
-echo "  桌面端：在 $agent 桌面端新建会话，工作目录选 ${wt}（不要让应用再另建 worktree）"
-echo "  首次打开新 worktree 会弹「信任此文件夹」，需人点一次；Agent HUD start_session 只能用该客户端开过的文件夹（决策 D12）"
-echo "  会话标题：[$lane] $id $title"
-echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
+echo "下一步：由【${agent}】写，模型档位【$(card_tier "$id")】，流程【$(card_flow "$id")】（审查将交给 $(review_agent_for "$agent")）"
 case "$agent" in
-  claude) echo "  命令行（可选）：cd '$wt' && claude '开工'";;
-  codex)  echo "  命令行（可选）：cd '$wt' && codex '开工'";;
+  codex|antigravity)
+    echo "  后台跑：scripts/lane/lane-run.sh ${id}（总控用后台方式运行，跑完自动推分支、开 PR，结束时总控会收到通知）";;
+  *)
+    echo "  桌面端：总控用开会话工具在 $wt 开会话（不要让应用再另建 worktree），人点授权"
+    echo "  会话标题：[$lane] $id $title"
+    echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
+    if [ "$agent" = claude ]; then echo "  命令行（可选）：cd '$wt' && claude '开工'"; fi;;
 esac

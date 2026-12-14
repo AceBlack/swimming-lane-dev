@@ -22,7 +22,7 @@ description: >-
 | **接入新/老项目**（"接入泳道标准"） | 执行第二节「一键接入」 | `./install.sh` |
 | **升级已有项目**（"升级泳道脚本/文档"） | 运行 `./install.sh <仓库> --upgrade` | `./install.sh` |
 | **有 `.lane` 的开发/审查/验收会话** | 先运行 `bash scripts/lane/lane-ctx.sh`，只读它列出的范围与规范 | `docs/流程/40-开发.md` 或 `50`/`60` |
-| **总控派卡 / 派审 / 合并 / 待人定**（主目录 `main`，短会话，D13） | 先跑 `lane-health.sh --summary`、读最近一份总控交接（开了巡检的项目再跑 `lane-patrol.sh`），按授权包推进（`lane-new.sh`、`lane-merge.sh`、`lane-done.sh`）；有改动或要换会话时写交接，每件事末尾都输出三行「▶ 下一步」，自己判断何时换会话（人发了约 15 条消息或上下文约 8 万才换；要等不算换的理由），换前记本会话成本 | `docs/流程/30-总控.md` |
+| **总控指挥：拆卡 / 分配 / 多线派发 / 派审 / 合并 / 待人定**（主目录 `main`，D14） | 先跑 `lane-health.sh --summary`、读最近一份总控交接；主动给拆卡与分配方案，人批准后 `lane-new.sh` 开工，Codex / Antigravity 的卡用后台任务 `lane-run.sh <卡>` 同时跑，Claude 的卡开桌面版会话；跑完后台 `lane-review.sh --engine auto` 派审，🔴 退回原代理（后台卡 `lane-run.sh --note`，Claude 卡发回原会话）；每次回复给现状加一个推荐的下一步；只在批准方案、合并、待人定、异常时停下等人；交接只在换会话或收工时写 | `docs/流程/30-总控.md` |
 | **夜间巡检 / 晨报 / 无人值守**（定时任务；**暂缓**，见决策 D12，人提出时先说明） | `lane-patrol.sh --apply`；晨报 `lane-report.sh --post`；遵守夜间铁律 | `docs/流程/35-无人值守.md` |
 | **写 PRD / 架构拆卡** | 按对应阶段建卡或执行 | `docs/流程/10-需求.md` / `20-拆分.md` |
 | **跨模型审查**（"让 Codex/Claude 审一下"或到达门禁） | 执行第三节「跨模型审查编排」 | `docs/流程/50-审查.md` |
@@ -58,9 +58,9 @@ description: >-
 ## 三、跨模型只读审查编排（核心能力）
 
 **铁律：绝不用写代码的同一个模型审自己的代码。**
-- 写代码的代理 = 卡片 `代理:`，留空按 `.lanes` 的 `@泳道代理`（默认后端 / 测试 / 运维 → Codex，其余 → Claude）。
-- 审查方 = `.lanes` 的 `@审查矩阵` 查表（默认 Claude → Codex，Codex → Claude，Antigravity → Claude），脚本保证结果不等于写代码的代理。
-- 派卡时 `lane-new.sh` 会提示用哪个代理开会话；审查时 `lane-review.sh` 输出「建议审查代理」，派发以它为准。
+- 写代码的代理 = 卡片 `代理:`，留空按 `.lanes` 的 `@泳道代理`（默认后端 → Codex，前端 / 测试 / 文档 → Antigravity，需求 / 架构 / 契约 / 运维 → Claude）。
+- 审查方 = `.lanes` 的 `@审查矩阵` 查表（默认 Claude → Codex，Codex → Antigravity，Antigravity → Codex），脚本保证结果不等于写代码的代理。
+- 派卡时 `lane-new.sh` 会提示由哪个代理写、怎么开工（Codex / Antigravity → `lane-run.sh` 后台跑；Claude → 桌面版会话）；审查优先后台跑 `lane-review.sh <分支> --engine auto`（本机有 `codex` / `agy` / `claude` 命令时直接跑完），派不出去再走下面的通道。
 
 ### 派发步骤（三条通道自动衔接）
 
