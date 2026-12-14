@@ -79,7 +79,7 @@ description: >-
      2. **优先发给常驻会话**：`list_sessions` 找该客户端一个可达的常驻会话，`send_message(to=<会话>, text=<审查提示词>, require_reply=true)`；`text` 开头写明审查 worktree 的绝对路径，并强调 `请只读检查 worktree <wt>，严禁修改任何文件`。常驻会话按绝对路径读文件，不需要在新目录开会话（决策 D12）。
      3. 没有可达的常驻会话时，才用 `start_session`：`folder` 必须已在该客户端的 `startFolders` 里（新 worktree 通常不在，会被拒）；可以退到项目主目录，但主目录也必须在该客户端的 `startFolders` 里，并同样写明只读路径。都不在就直接报告人。
      4. 仍然派不出去，或对方回复读不到文件：报告人，由人在场处理（开会话、点信任），不要绕路。
-     5. 收到审查回复后，把结论写回卡片：`lane-status.sh <卡> <新状态> "审查结论=<审查代理> 🔴<n> 🟡<n> @<审查的提交>" --commit`（每轮单独提交）（提交 SHA 取 `lane-review.sh` 输出的「审查的提交」）。有 🔴 则状态为 `修复中`，退回开发会话；无 🔴 则推进至 `待验收` 或 `待合并`，再运行 `lane-merge.sh <卡>`：低风险且硬条件全满足会自动合并，否则提醒人合并。若是 GitHub PR 且用户同意，代发 PR 评论。
+     5. 收到审查回复后，把结论写回卡片：`lane-status.sh <卡> <新状态> "审查结论=<审查代理> 🔴<n> 🟡<n> @<审查的提交>" --commit`（每轮单独提交）（提交 SHA 取 `lane-review.sh` 输出的「审查的提交」）。有 🔴 则状态为 `修复中`，退回开发会话；无 🔴 则推进至 `待验收` 或 `待合并`，再运行 `lane-merge.sh <卡>`：低风险且硬条件全满足会自动合并，否则请人说「合并 <卡号>」，人说了由总控核对 CI 后执行 `gh pr merge` 并收尾（`30-总控.md` 第三节）。若是 GitHub PR 且用户同意，代发 PR 评论。
    - **通道 B：本机异构 CLI 直接执行**
      ```bash
      # LANE_CURRENT_AGENT 设为当前自身（如 antigravity / claude / codex），脚本会自动避开它选异构 CLI
