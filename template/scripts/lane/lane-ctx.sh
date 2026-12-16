@@ -17,16 +17,8 @@ else
 fi
 doc=$(lane_doc "$lane")
 
-# 需求段落：PRD 里以 "### REQ-xxx" 开头的小节，取到同级或更高级标题为止
-req_section() {
-  grep -rlE "^#+ $1([ ：:]|$)" "$MAIN_WT/$REQ_DIR" 2>/dev/null | head -1 | while read -r f; do
-    awk -v id="$1" '
-      !p && match($0, /^#+ /) { lv = RLENGTH - 1; s = substr($0, RLENGTH + 1); if (index(s, id) == 1 && substr(s, length(id) + 1, 1) !~ /[0-9A-Za-z-]/) { p = 1; print; next } }
-      p && match($0, /^#+ /) { if (RLENGTH - 1 <= lv) exit }
-      p { print }' "$f"
-    echo "（出自 ${f#$MAIN_WT/}）"
-  done
-}
+# 需求原文：标题小节或 @需求文件 里的表格行（lib.sh req_text）
+req_section() { req_text "$1"; }
 handoff() { local f="$MAIN_WT/$HANDOFF_DIR/$1.md"; if [ -f "$f" ]; then cat "$f"; else git show "$BASE_REF:$HANDOFF_DIR/$1.md" 2>/dev/null || echo "（没有找到 $HANDOFF_DIR/$1.md）"; fi; }
 
 title=""; [ -n "$id" ] && title=$(card_field "$id" 标题)
@@ -86,7 +78,7 @@ if [ -n "$id" ]; then
   echo
   echo "## 卡片 $CARD_DIR/$id.md"
   card_text "$id"
-  reqs=$(card_list_field "$id" 需求)
+  reqs=$(card_req_ids "$id")
   if [ -n "$reqs" ]; then
     echo; echo "## 引用的需求"
     for r in $reqs; do req_section "$r"; echo; done

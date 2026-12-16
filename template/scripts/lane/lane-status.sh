@@ -12,7 +12,9 @@ shift 2
 in_list "$st" "$STATUSES" || die "未知状态「${st}」，可选：$STATUSES"
 f=$(card_file "$id"); [ -f "$f" ] || die "没有任务卡 $f"
 
-commit=0; sets="状态=$st"$'\n'"状态时间=$(now_str)"; shown=""
+# 状态时间 = 进入当前状态的时间：状态没变（只补字段，如 审查派发、PR）时不刷新，避免绕过超时判断
+if [ "$(card_field "$id" 状态)" = "$st" ]; then sets="状态=$st"; else sets="状态=$st"$'\n'"状态时间=$(now_str)"; fi
+commit=0; shown=""
 for a in "$@"; do
   case "$a" in --commit) commit=1;; *=*) sets="$sets"$'\n'"$a"; shown="$shown $a";; *) die "参数要写成 字段=值：$a";; esac
 done
@@ -25,16 +27,23 @@ printf '%s\n' "$sets" | awk -v F="$f" '
   fm && /^---[ \t]*$/ { for (i = 1; i <= n; i++) if (!(order[i] in done)) print order[i] ": " want[order[i]]; fm = 0; print; next }
   fm { i = index($0, ":"); k = substr($0, 1, i - 1); if (i && (k in want)) { print k ": " want[k]; done[k] = 1; next } }
   { print }
-' - "$f" > "$tmp" && mv "$tmp" "$f"
+' - "$f" > "$tmp" || { rm -f "$tmp"; die "改写卡片 $f 失败"; }
+mv "$tmp" "$f" || die "写回卡片 $f 失败"
 echo "✅ $id → $st$( [ -n "$shown" ] && printf '（%s）' "${shown# }" )"
 
 if [ "$commit" = 1 ]; then
   [ "$(git -C "$MAIN_WT" rev-parse --abbrev-ref HEAD)" = "$MAIN_BRANCH" ] || die "主目录不在 $MAIN_BRANCH 上，没有提交"
-  git -C "$MAIN_WT" add -- "$f"
+  git -C "$MAIN_WT" add -- "$f" || die "git add $f 失败，没有提交"
   if git -C "$MAIN_WT" diff --cached --quiet -- "$f"; then
     info "卡片内容无变化，跳过空提交"
   else
-    git -C "$MAIN_WT" commit -q -m "chore(看板): $id → $st" -- "$f" || die "主目录提交失败（请查看 pre-commit 提示）"
+    mf=$(mktemp) || die "建临时文件失败"
+    { printf 'chore(看板): %s → %s\n' "$id" "$st"
+      tl=$(cfg 提交尾行)
+      if [ -n "$tl" ]; then printf '\n%s\n' "$tl" | tr '|' '\n' | sed 's/^ *//'; fi
+    } > "$mf" || { rm -f "$mf"; die "写提交信息失败"; }
+    git -C "$MAIN_WT" commit -q -F "$mf" -- "$f" || { rm -f "$mf"; die "主目录提交失败（请查看 pre-commit / commit-msg 提示）"; }
+    rm -f "$mf"
     echo "✅ 已在主目录提交（记得 git push）"
   fi
 fi

@@ -122,7 +122,7 @@ END {
     if (!has(order, st[id])) { print "- ❌ " id "：未知状态「" st[id] "」"; bad++ }
     if (!has(ro, ln[id]) && pat[id] == "") { print "- ❌ " id "：没写【可改】"; bad++ }
     if (!has(ro, ln[id]) && sn[id] !~ /^[a-z0-9-]+$/) { print "- ❌ " id "：短名须为小写英文加连字符"; bad++ }
-    if (ln[id] != "总控" && rq[id] == "" && id !~ /^(ARC|OPS|FIX)-/) { print "- ⚠️  " id "：没有关联需求编号（无法追溯）" }
+    if (ln[id] != "总控" && rq[id] == "" && id !~ /^(ARC|OPS|FIX)-/ && id !~ /-(ARC|OPS|FIX)$/) { print "- ⚠️  " id "：没有关联需求编号（无法追溯）" }
     n = split(dep[id], a, " "); for (j = 1; j <= n; j++) if (!(a[j] in st)) { print "- ❌ " id "：依赖的 " a[j] " 没有任务卡"; bad++ }
     if (cyc[id]) { print "- ❌ " id "：依赖成环"; bad++ }
     if (st[id] != "未就绪" && st[id] != "取消" && st[id] != "阻塞") { n = split(dep[id], a, " ")
@@ -145,6 +145,63 @@ function gensub_safe(s) { gsub(/-/, "_", s); return s }
 
 bad=$(printf '%s\n' "$report" | sed -n 's/^BAD=//p')
 report=$(printf '%s\n' "$report" | grep -v '^BAD=')
+# 卡片引用的需求编号要找得到原文（标题小节或 @需求文件 表格行），否则派工说明里没有需求原文
+for x in $(cards_all); do
+  in_list "$(card_field "$x" 状态)" "$DONE_STATUSES" && continue
+  for q in $(card_req_ids "$x"); do
+    req_text "$q" >/dev/null || report="$report
+- ⚠️  ${x}：需求编号 $q 找不到原文（需求目录的标题小节或 @需求文件 的表格行都没有）"
+  done
+done
+# 流程 / 档位 / 成本字段校验（D10）
+for x in $(cards_all); do
+  fl=$(card_flow "$x"); tr_=$(card_tier "$x"); co=$(card_field "$x" 成本)
+  word_in "$fl" "$FLOWS_ALLOWED" || { report="$report
+- ❌ ${x}：流程「${fl}」不认识（只能是 ${FLOWS_ALLOWED}）"; bad=$(( ${bad:-0} + 1 )); }
+  word_in "$tr_" "$TIERS_ALLOWED" || { report="$report
+- ❌ ${x}：档位「${tr_}」不认识（只能是 ${TIERS_ALLOWED}）"; bad=$(( ${bad:-0} + 1 )); }
+  [ "$fl" = 轻 ] && [ "$(card_field "$x" 风险)" != 低 ] && { report="$report
+- ❌ ${x}：流程「轻」只允许风险为「低」"; bad=$(( ${bad:-0} + 1 )); }
+  [ "$fl" = 严 ] && [ "$(card_field "$x" 需验收)" != 是 ] && report="$report
+- ⚠️  ${x}：流程「严」应当单卡验收（需验收: 是）"
+  [ -n "$co" ] && ! echo "$co" | grep -qE '^[0-9]+(\.[0-9]+)?$' && report="$report
+- ⚠️  ${x}：成本「${co}」不是数字，lane-cost.sh 会跳过"
+done
+[ "${bad:-0}" -gt 0 ] && report=$(printf '%s\n' "$report" | grep -v '^- ✅ 无错误$')
+# 任务卡目录里文件名不符合 @卡号格式 的卡会被所有脚本忽略，这里显式报出来（常见于老 .lanes 用分段卡号 256-BE）
+ignored=$(ls "$MAIN_WT/$CARD_DIR" 2>/dev/null | grep '\.md$' | grep -v '^_' | sed 's/\.md$//' | grep -vE "^($CARD_RE)$")
+if [ -n "$ignored" ]; then
+  report=$(printf '%s\n' "$report" | grep -v '^- ✅ 无错误$')
+  for x in $ignored; do
+    if is_seg_id "$x"; then
+      report="$report
+- ❌ ${x}：文件名不符合 @卡号格式（${CARD_RE}），被所有脚本忽略。要用分段卡号，请把 .lanes 的 @卡号格式 改为 [A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+"
+    else
+      report="$report
+- ❌ ${x}：文件名不符合 @卡号格式（${CARD_RE}），被所有脚本忽略"
+    fi
+    bad=$(( ${bad:-0} + 1 ))
+  done
+fi
+# 功能汇总：分段卡号（256-BE）按功能号聚合各段状态，规划和晨报按功能看
+feat_rows=$(for c in $(cards_all); do
+  is_seg_id "$c" || continue
+  printf '%s\t%s\t%s\n' "$(seg_feature "$c")" "$(seg_name "$c")" "$(card_field "$c" 状态)"
+done | sort -t "$(printf '\t')" -k1,1 -k2,2 | awk -F '\t' -v done_st=" $DONE_STATUSES " '
+  function flush() { if (f != "") printf "| %s | %s | %d/%d |\n", f, segs, d, n }
+  $1 != f { flush(); f = $1; segs = ""; d = 0; n = 0 }
+  { segs = segs (segs == "" ? "" : " · ") $2 " " $3
+    if ($3 != "取消") { n++; if (index(done_st, " " $3 " ")) d++ } }
+  END { flush() }')
+if [ -n "$feat_rows" ]; then
+  feat_sec="## 功能汇总（分段卡）
+
+| 功能 | 各段状态 | 已合并 / 段数 |
+|---|---|---|
+$feat_rows
+"
+  report=$( { printf '%s\n' "$report" | sed '/^## 检查/,$d'; printf '%s\n' "$feat_sec"; printf '%s\n' "$report" | sed -n '/^## 检查/,$p'; } )
+fi
 stamp="> 由 \`scripts/lane/lane-board.sh --write\` 生成于 $(now_str)，不要手工改这一段；改卡片 front matter 后重新生成。"
 
 case "$mode" in

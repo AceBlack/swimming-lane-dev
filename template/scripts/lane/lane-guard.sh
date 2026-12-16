@@ -92,6 +92,8 @@ if match "$rel" "$common_pats"; then
   esac
   exit 0
 fi
+# @卡片范围优先 on：落在卡片【可改】内即放行（与 lane-check 一致）
+[ "$(cfg 卡片范围优先 off)" = on ] && [ -n "$card_pats" ] && match "$rel" "$card_pats" && exit 0
 if ! match "$rel" "$lane_pats"; then
   block "超出泳道「${lane}」范围（${lane_pats}）：$rel"
 fi

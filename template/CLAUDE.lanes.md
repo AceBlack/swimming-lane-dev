@@ -16,7 +16,7 @@
 4. 交接只认落地的记录：任务卡、`docs/交接记录/<卡号>.md`、PR、Issue。会话里口头说的不算。
 5. 上下文过半，或同一个问题修了 2 轮还没好：写交接记录，告诉用户换新会话。
 6. 完成 = 验收命令通过 + lane-check 通过 + 交接记录已写 + PR 已开且 CI 绿。
-7. 跨模型审查：到达 `.lanes` 中 `@自动审查提示` 门禁（默认 G0 PRD 定稿 / G1 架构契约冻结 / G2 单卡送审 / G4 批次发布前）时，主动提示用户指派**异构模型**（如 Claude 写 → Codex/Antigravity 审，或 Antigravity 写 → Codex/Claude 审）通过 `scripts/lane/lane-review.sh` 或 Agent HUD 进行独立只读审查。
+7. 跨模型审查：`.lanes` 的 `@自动派发` 列出的门禁（默认 G2 单卡送审）直接派异构审查、不再询问；到达 `@自动审查提示` 门禁（默认 G0 PRD 定稿 / G1 架构契约冻结 / G4 批次发布前）时，主动提示用户指派**异构模型**（如 Claude 写 → Codex/Antigravity 审，或 Antigravity 写 → Codex/Claude 审）通过 `scripts/lane/lane-review.sh` 或 Agent HUD 进行独立只读审查。
 
 ## 项目地图
 

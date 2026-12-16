@@ -20,12 +20,12 @@
 !禁止      .env */.env .env.* */.env.* *.pem *.key *.p12 secrets/*
 !禁止例外  *.example *.sample
 !只增      prisma/migrations/* drizzle/*
-!总控专属  docs/任务卡/* docs/看板.md .lanes CLAUDE.md AGENTS.md
+!总控专属  docs/任务卡/* docs/看板.md docs/发布/* docs/交接记录/总控/* .lanes CLAUDE.md AGENTS.md
 
 # ======================== 配置 ========================
 @主分支      main
 @远端        origin
-@卡号格式    [A-Z]+-[0-9]+[a-z]?
+@卡号格式    [A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+   # 两种都认：BE-03、FE-12a（按泳道编号）；256-BE、256b-FE（功能号-段，D8 纵切卡内分段）
 @开发线      ARC=1 CT=2 BE=3 FE=4 QA=5 OPS=6 DOC=7 REQ=8 FIX=9
 @端口基数    前端=3000 后端=4000
 @分支类型    后端=feat 前端=feat 契约=feat 架构=docs 需求=docs 文档=docs 测试=test 运维=chore
@@ -43,6 +43,22 @@
 @需求目录    docs/需求
 @流程目录    docs/流程
 @总控提交策略 auto
-@默认开发代理 claude
-@默认审查代理 codex
-@自动审查提示 G0 G1 G2 G4
+@默认开发代理 claude                  # 卡片和 @泳道代理 都没写时的兜底：claude | codex | antigravity | gemini
+@默认审查代理 codex                   # @审查矩阵 没写到时的兜底审查方
+@泳道代理    需求=claude 架构=claude 契约=claude 后端=codex 前端=claude 测试=codex 运维=codex 文档=claude   # 写代码的代理；卡片「代理:」可覆盖；有设计稿可拆 UI 泳道并设 UI=antigravity
+@审查矩阵    claude=codex codex=claude antigravity=claude gemini=claude   # 写代码的代理 → 审查代理，谁写都不审自己
+@段端口基数  前端=20000 后端=40000   # 分段卡号（256-BE）的端口：基数 + ((功能号 % 500) × 4 + 拆卡字母) × 10 + 段的开发线序号
+@自动审查提示 G0 G1 G4                # 到这些门禁停下来问人是否派异构审查（G2 已由 @自动派发 接管）
+@自动派发    G2                      # 到这些门禁直接派异构审查、不再询问（D3 授权包）
+@自动合并    dry-run                 # off | dry-run（只报告"本来会合并"，不动手）| on（D4 低风险自动合并，建议 dry-run 跑一周再开）
+@自动合并上限 行数=400 每日=5         # 单个 PR 改动行数（增 + 删）上限；每天最多自动合并几个
+@高风险路径  api/* deploy/* .github/* .lanes */pom.xml package.json package-lock.json pnpm-lock.yaml prisma/schema.prisma src/contracts/* src/types/*   # 改到这些的 PR 一律人工合并；!只增 路径自动算在内
+@离开模式    off                     # on：人不在（夜间、外出）时巡检不派 antigravity 的卡，需要人的事都记下等晨报
+@离开不派泳道 契约 架构 需求          # 离开模式下也不派这些泳道的卡（改契约、定架构、写需求要人在）
+@决策人                              # 能在「总控日报」/ 待人定里拍板的 GitHub 用户名（空格分隔）；为空时无人值守会话不自动落实任何评论里的决定
+@泳道档位    需求=强 架构=强 契约=强 后端=强 前端=中 测试=中 运维=中 文档=中   # 写代码会话的模型档位，卡片「档位:」可覆盖。强=各家最强，中=次一档，轻=最便宜（机械性改动）；巡检 / 合并 / 清理这类脚本化工作用轻，拆卡 / 分诊 / 审查用强
+@默认流程    标准                    # 轻 | 标准 | 严，卡片「流程:」可覆盖。轻=只许风险低、免异构审查；严=必须单卡验收、永不自动合并
+@总控成本告警 30                     # 晨报里总控成本占比超过这个百分比就告警（数据来自 Agent HUD，由总控传入）
+@卡片范围优先 off                     # on：文件落在卡片【可改】内即通过，可跨泳道（v1 语义，升级项目用）；禁止 / 总控专属 / 只增 / 只读 / 交接归属仍优先
+@需求文件                            # 口径写在表格里时列出文件（空格分隔），派工说明取「| 编号 |」开头的行，如 docs/口径清单.md
+@提交尾行                            # 脚本自动提交（卡片 / 看板）时附在提交信息末尾的尾行，| 分隔；项目有 commit-msg 规范时填，如 批次: 无|影响: docs；值里不能有「空格+#」（会被当注释截掉）

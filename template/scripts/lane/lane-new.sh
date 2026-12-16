@@ -28,15 +28,7 @@ done
 
 git remote | grep -qx "$REMOTE" && git fetch -q "$REMOTE" 2>/dev/null
 
-# 把 .lane、会话权限文件排除出 git（info/exclude 对所有 worktree 生效）
-excl="$(git rev-parse --git-common-dir)/info/exclude"
-mkdir -p "$(dirname "$excl")"; touch "$excl"
-for p in .lane .claude/settings.local.json; do
-  if ! grep -qxF "$p" "$excl"; then
-    [ -s "$excl" ] && [ -n "$(tail -c 1 "$excl")" ] && printf '\n' >> "$excl"
-    echo "$p" >> "$excl"
-  fi
-done
+lane_exclude || die "写 info/exclude 失败"
 
 # Claude Code 权限路径写法：//绝对路径；把 .lanes 的 case 通配转成 ** 形式
 to_perm() { echo "$1" | sed -e 's#^\*/#**/#' -e 's#^\*\([^/*]\)#**/*\1#' -e 's#/\*$#/**#' -e 's#/\*/#/**/#g'; }
@@ -115,12 +107,15 @@ if [ "$kind" != dev ]; then
     exit 0
   else
     # 非 GitHub 仓库 / 本地分支模式
-    ref="$target"
-    if ! git rev-parse -q --verify "$ref" >/dev/null 2>&1; then
-      if git rev-parse -q --verify "$REMOTE/$ref" >/dev/null 2>&1; then ref="$REMOTE/$ref"
+    br="${target#"$REMOTE/"}"
+    ref=""
+    # 有远端时先私有拉取远端分支的最新提交（远端独有的分支也能建；不写 FETCH_HEAD、不动跟踪分支）
+    if git remote | grep -qx "$REMOTE" && r=$(priv_fetch "$br" newrev); then ref=$(git rev-parse -q --verify "$r"); priv_cleanup; fi
+    if [ -z "$ref" ]; then
+      if git rev-parse -q --verify "$target" >/dev/null 2>&1; then ref="$target"
+      elif git rev-parse -q --verify "$REMOTE/$br" >/dev/null 2>&1; then ref="$REMOTE/$br"
       else die "找不到分支或提交：$target"; fi
     fi
-    br="${target#"$REMOTE/"}"
     id=$(card_id_from_branch "$br")
     [ -z "$id" ] && info "分支 $br 里没有卡号，派工说明里不会附卡片"
     slug="${id:-$(echo "$br" | tr '/ ' '--' | tr -cd 'A-Za-z0-9_-')}"
@@ -135,8 +130,20 @@ fi
 
 # ---------------- 开发泳道 ----------------
 id="$target"
-echo "$id" | grep -qE "^($CARD_RE)$" || die "卡号 $id 不符合格式 $CARD_RE"
+if ! echo "$id" | grep -qE "^($CARD_RE)$"; then
+  is_seg_id "$id" && die "卡号 $id 不符合格式 ${CARD_RE}。要用「功能号-段」卡号，请把 .lanes 的 @卡号格式 改为 [A-Z]+-[0-9]+[a-z]?|[0-9]+[a-z]?-[A-Z]+"
+  die "卡号 $id 不符合格式 $CARD_RE"
+fi
 card_exists "$id" || die "没有任务卡 $CARD_DIR/$id.md"
+# 卡片必须已合入主干：worktree 从主干建，开发 PR 的 CI 也从分支里读卡片。有远端时现拉一次主干（不用可能过期的缓存）
+if git remote | grep -qx "$REMOTE"; then
+  r_base=$(priv_fetch "$MAIN_BRANCH" newbase) || die "拉取 $REMOTE/$MAIN_BRANCH 失败，无法确认卡片已合入主干，未开工"
+  base_commit=$(git rev-parse -q --verify "$r_base"); priv_cleanup
+else
+  base_commit=$(git rev-parse -q --verify "$BASE_REF") || die "找不到主干 $BASE_REF"
+fi
+git cat-file -e "$base_commit:$CARD_DIR/$id.md" 2>/dev/null \
+  || die "卡片 $id 还没合入主干（$CARD_DIR/$id.md 不在 $MAIN_BRANCH 上）：总控先提交并推送卡片再开工"
 lane=$(card_field "$id" 泳道); short=$(card_field "$id" 短名); st=$(card_field "$id" 状态)
 lane_exists "$lane" || die "卡片泳道「${lane}」不在 .lanes 里"
 is_readonly_lane "$lane" && die "「${lane}」是只读泳道，用 --review / --accept"
@@ -164,9 +171,35 @@ for o in $(cards_all); do
 done
 [ "$problems" -gt 0 ] && die "$problems 项不满足，未开工"
 
+# 以下是硬错误，--force 也不放行：代理取值、端口越界 / 卡内重复 / 与在途卡冲突
+hard=0
+hard_err() { echo "❌ $*"; hard=$((hard+1)); }
+agent=$(card_agent "$id")
+word_in "$(card_tier "$id")" "$TIERS_ALLOWED" || hard_err "档位「$(card_tier "$id")」不认识，只能是：${TIERS_ALLOWED}"
+word_in "$(card_flow "$id")" "$FLOWS_ALLOWED" || hard_err "流程「$(card_flow "$id")」不认识，只能是：${FLOWS_ALLOWED}"
+[ "$(card_flow "$id")" = 轻 ] && [ "$(card_field "$id" 风险)" != 低 ] && hard_err "流程「轻」只允许风险为「低」的卡（现在是「$(card_field "$id" 风险)」）"
+agent_valid "$agent" || hard_err "代理「${agent}」不认识，只能是：${AGENTS_ALLOWED}（区分大小写）"
+myports=$(card_ports "$id" 2>/dev/null)
+seen=" "
+for mp in $myports; do
+  v="${mp#*=}"
+  { [ "$v" -ge 1 ] && [ "$v" -le 65535 ]; } 2>/dev/null || hard_err "端口 ${mp} 超出 1–65535（调 @端口基数 / @段端口基数）"
+  case "$seen" in *" $v "*) hard_err "本卡前后端端口重复：${v}（调 @端口基数 / @段端口基数）";; esac
+  seen="$seen$v "
+done
+# 端口由卡号推出；两种卡号格式混用时可能撞端口，开工前和在途卡逐个比对
+for o in $(cards_all); do
+  [ "$o" = "$id" ] && continue
+  in_list "$(card_field "$o" 状态)" "$ACTIVE_STATUSES" || continue
+  for pp in $(card_ports "$o" 2>/dev/null); do
+    case "$seen" in *" ${pp#*=} "*) hard_err "端口 ${pp#*=} 和在途卡 $o 冲突（改 @端口基数 / @段端口基数，或换卡号）";; esac
+  done
+done
+[ "$hard" -gt 0 ] && die "$hard 项硬错误（--force 不放行），未开工"
+
 btype=$(card_field "$id" 类型)
 if [ -z "$btype" ]; then
-  case "$id" in FIX-*) btype=fix;; *) btype=$(lane_branch_type "$lane");; esac
+  case "$id" in FIX-*|*-FIX) btype=fix;; *) btype=$(lane_branch_type "$lane");; esac
 fi
 branch="$btype/$id-$short"
 ports=$(card_ports "$id"); db=""
@@ -174,6 +207,9 @@ ports=$(card_ports "$id"); db=""
 
 if [ "$here" = 1 ]; then
   [ "$ROOT" = "$MAIN_WT" ] && die "--here 只能在独立 worktree 里用，不能在主目录"
+  # 接管的 worktree 是基于它自己的提交，不是刚拉的主干：它的 HEAD 里必须有这张卡，否则开发 PR 的 CI 找不到卡
+  git cat-file -e "HEAD:$CARD_DIR/$id.md" 2>/dev/null \
+    || die "要接管的 worktree 的 HEAD 里没有卡片 $CARD_DIR/$id.md：先把主干合进来（git merge $REMOTE/${MAIN_BRANCH}）再接管"
   wt="$ROOT"
   cur=$(git rev-parse --abbrev-ref HEAD)
   [ "$cur" != "$branch" ] && { git branch -m "$branch" || die "改分支名失败"; echo "✅ 分支 $cur → $branch"; }
@@ -183,10 +219,10 @@ else
   [ -e "$wt" ] && die "$wt 已存在（修复中的卡沿用原 worktree，不用再开工）"
   git rev-parse -q --verify "refs/heads/$branch" >/dev/null && die "分支 $branch 已存在"
   mkdir -p "$(dirname "$wt")"
-  git worktree add -q -b "$branch" "$wt" "$BASE_REF" || die "建 worktree 失败"
+  git worktree add -q -b "$branch" "$wt" "$base_commit" || die "建 worktree 失败"
   echo "✅ worktree $wt · 分支 ${branch}（基于 ${BASE_REF}）"
 fi
-write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db"
+write_lane_files "$wt" "$lane" "$id" "可改=$my" "端口=$ports" "测试库=$db" "代理=$agent" "流程=$(card_flow "$id")" "风险=$(card_field "$id" 风险)"
 echo "✅ 写入 .lane 和 .claude/settings.local.json（$lane 泳道权限 + 实时守卫）"
 
 if [ -n "$db" ]; then
@@ -201,14 +237,22 @@ if [ -d "$MAIN_WT/.githooks" ] && [ -z "$(git config core.hooksPath 2>/dev/null)
 fi
 
 if [ "$do_commit" = 1 ]; then
-  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt" --commit
+  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt" --commit \
+    || die "worktree 已建（${wt}），但卡片状态没能提交：按上面的提示修好后运行 scripts/lane/lane-status.sh $id 开发中 分支=$branch worktree=$wt --commit"
 else
-  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt"
+  "$(dirname "$0")/lane-status.sh" "$id" 开发中 "分支=$branch" "worktree=$wt" \
+    || die "worktree 已建（${wt}），但卡片状态没能写入：修好后运行 scripts/lane/lane-status.sh $id 开发中 分支=$branch worktree=$wt"
   info "未自动提交卡片变更（总控提交策略为 manual 或指定了 --no-commit）"
 fi
 title=$(card_field "$id" 标题)
 echo
-echo "下一步：在 $wt 打开新会话"
-echo "  会话标题：[$lane] $id $title"
-echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
-echo "  CLI：cd '$wt' && claude '开工'"
+echo "下一步：由【${agent}】写，模型档位【$(card_tier "$id")】，流程【$(card_flow "$id")】（审查将交给 $(review_agent_for "$agent")）"
+case "$agent" in
+  codex|antigravity)
+    echo "  后台跑：scripts/lane/lane-run.sh ${id}（总控用后台方式运行，跑完自动推分支、开 PR，结束时总控会收到通知）";;
+  *)
+    echo "  桌面端：总控用开会话工具在 $wt 开会话（不要让应用再另建 worktree），人点授权"
+    echo "  会话标题：[$lane] $id $title"
+    echo "  第一句话：开工（会话会按 CLAUDE.md / AGENTS.md 自己运行 scripts/lane/lane-ctx.sh 读派工说明）"
+    if [ "$agent" = claude ]; then echo "  命令行（可选）：cd '$wt' && claude '开工'"; fi;;
+esac

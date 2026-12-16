@@ -1,13 +1,29 @@
 #!/usr/bin/env bash
 # 健康度快照（总控用，只读）：主目录、worktree、PR、任务卡停留、待人定、测试库。
-# 用法：lane-health.sh            （在仓库任意目录运行）
-# 最后一行"总体"贴进看板的每日健康度表。
+# 用法：lane-health.sh [--no-fetch] [--summary]   （在仓库任意目录运行；--no-fetch 不刷新远端）
+#   --summary  只输出标题、红黄项和总体一行（总控短会话开局读，D13）；退出码同完整版
+# 最后一行"总体"贴进看板的每日健康度表（不用看板文件的项目写进总控交接）。
 . "$(dirname "$0")/lib.sh"
+
+nofetch=0; summary=0
+for a in "$@"; do
+  case "$a" in
+    --no-fetch) nofetch=1;;
+    --summary) summary=1;;
+    -h|--help) sed -n '2,5p' "$0"; exit 0;;
+    *) die "未知参数：$a";;
+  esac
+done
+if [ "$summary" = 1 ]; then
+  bash "$0" $([ "$nofetch" = 1 ] && echo --no-fetch) | grep -E '^(# |🔴|🟡|\*\*总体)'
+  exit "${PIPESTATUS[0]}"
+fi
 
 wip=$(cfg WIP '开发=3 待审查=2 待合并=2 会话=6')
 WIP_DEV=$(kv "$wip" 开发); WIP_PR=$(( $(kv "$wip" 待审查) + $(kv "$wip" 待合并) ))
 PR_AGE_H=$(cfg PR超时 24); ST_AGE_H=$(cfg 状态超时 48); ASK_AGE_H=$(cfg 待人定超时 48)
-git remote | grep -qx "$REMOTE" && git fetch -q --prune "$REMOTE" 2>/dev/null
+# --no-fetch：只读快照，不刷新远端（晨报等只读场景用）
+[ "$nofetch" = 1 ] || { git remote | grep -qx "$REMOTE" && git fetch -q --prune "$REMOTE" 2>/dev/null; }
 red=0; yellow=0
 flag() { echo "🔴 $*"; red=$((red+1)); }
 warn() { echo "🟡 $*"; yellow=$((yellow+1)); }
@@ -18,11 +34,12 @@ echo "# 泳道健康度 $(now_str)"
 # ---------- 主目录 ----------
 echo; echo "## 主目录（总控）"
 mb=$(git -C "$MAIN_WT" rev-parse --abbrev-ref HEAD)
-dirty_main=$(git -C "$MAIN_WT" -c core.quotepath=off status --porcelain | awk -v cd="$CARD_DIR/" -v bf="$BOARD_FILE" '
-  { f = substr($0, 4); if (index(f, cd) != 1 && f != bf) c++ }
+# 主目录只容忍总控专属的卡片、看板、总控交接（总控随后自己提交）
+dirty_main=$(git -C "$MAIN_WT" -c core.quotepath=off status --porcelain | awk -v cd="$CARD_DIR/" -v bf="$BOARD_FILE" -v hd="$HANDOFF_DIR/总控/" '
+  { f = substr($0, 4); if (index(f, cd) != 1 && f != bf && index(f, hd) != 1 && f != hd) c++ }
   END { print c + 0 }')
 [ "$mb" = "$MAIN_BRANCH" ] && echo "🟢 在 $MAIN_BRANCH 上" || flag "主目录在 $mb 上：主目录只给总控用、只停在 ${MAIN_BRANCH}，功能开发挪进 worktree"
-[ "$dirty_main" -eq 0 ] && echo "🟢 除卡片 / 看板外无未提交改动" || flag "主目录有 $dirty_main 个卡片 / 看板以外的未提交改动"
+[ "$dirty_main" -eq 0 ] && echo "🟢 除卡片 / 看板 / 总控交接外无未提交改动" || flag "主目录有 $dirty_main 个卡片 / 看板 / 总控交接以外的未提交改动"
 ahead=$(git -C "$MAIN_WT" rev-list --count "$BASE_REF..$MAIN_BRANCH" 2>/dev/null || echo 0)
 [ "$ahead" -gt 0 ] && warn "总控有 $ahead 个提交没推送：git push"
 
@@ -43,6 +60,7 @@ while IFS="$(printf '\t')" read -r wt br; do
     else echo "- $name [${ln:-detached}]"; fi
     continue
   fi
+  if [ "$ln" = 总控 ]; then echo "- $name [$br · 总控 worktree]（不计开发名额）"; continue; fi
   case "$ln" in 审查|验收) ro=$((ro+1));; *) dev=$((dev+1));; esac
   behind=$(git rev-list --count "$br..$BASE_REF" 2>/dev/null || echo ?)
   dirty=$(git -C "$wt" -c core.quotepath=off status --porcelain 2>/dev/null | wc -l | tr -d ' ')
